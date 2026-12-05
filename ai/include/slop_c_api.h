@@ -29,6 +29,9 @@ extern "C" {
 /* Opaque simulation handle. */
 typedef struct SlopSimulation SlopSimulation;
 
+/* Opaque scripted-baseline agent (ai/include/ai/heuristic_agent.hpp). */
+typedef struct SlopHeuristicAgent SlopHeuristicAgent;
+
 /* Action types (SlopAction.action_type). */
 enum {
     SLOP_ACTION_NOOP = 0,
@@ -156,6 +159,17 @@ SLOP_API bool slop_sim_save_replay(const SlopSimulation* sim, const char* path);
 /* Re-simulates a replay file. Returns false only if it could not be run (unreadable file,
  * malformed JSON, bad data_dir); the verdict itself is out_report->ok. */
 SLOP_API bool slop_replay_verify(const char* data_dir, const char* replay_path, SlopReplayReport* out_report);
+
+/* Scripted baseline agent. config_json: contents of a heuristic agent config
+ * (data/schemas/heuristic_agent_config.schema.json) or NULL for built-in defaults.
+ * The agent keeps memory between calls: call slop_heuristic_reset after slop_sim_reset. */
+SLOP_API SlopHeuristicAgent* slop_heuristic_create(int32_t player_id, const char* config_json);
+SLOP_API void slop_heuristic_destroy(SlopHeuristicAgent* agent);
+SLOP_API bool slop_heuristic_reset(SlopHeuristicAgent* agent);
+/* Writes up to `capacity` orders for the agent's player (ego frame, ready for slop_sim_step).
+ * Returns how many were written (0 is valid: nothing to do). */
+SLOP_API uint32_t slop_heuristic_act(SlopHeuristicAgent* agent, const SlopSimulation* sim,
+                                     SlopAction* out_actions, uint32_t capacity);
 
 /* JSON ids of config entries (NULL if out of range). Valid for the lifetime of sim. */
 SLOP_API const char* slop_sim_building_type_name(const SlopSimulation* sim, uint32_t index);

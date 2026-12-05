@@ -1,0 +1,22 @@
+{
+  "agent_name": "rule_based_v1",
+  "version": "1.0.0",
+  "economic_thresholds": {
+    "min_drills_per_ore_patch": 2,
+    "reserve_iron_plates_for_defense": 40,
+    "reserve_ammo_packs_before_attack": 50,
+    "factory_expansion_trigger_plates": 60
+  },
+  "utility_weights": {
+    "weight_economy_expansion": 1.25,
+    "weight_base_defense": 2.0,
+    "weight_army_production": 1.5,
+    "weight_attack_enemy_core": 0.8
+  },
+  "behavior_tree_params": {
+    "army_attack_threshold_units": 15,
+    "army_retreat_health_ratio": 0.35,
+    "scout_to_tank_ratio": 2.0,
+    "turret_density_radius": 10.0
+  }
+}

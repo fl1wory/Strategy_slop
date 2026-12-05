@@ -101,6 +101,10 @@ def _declare(lib: ctypes.CDLL) -> None:
                                      ctypes.c_bool),
         "slop_sim_save_replay": ([P, ctypes.c_char_p], ctypes.c_bool),
         "slop_replay_verify": ([ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(SlopReplayReport)], ctypes.c_bool),
+        "slop_heuristic_create": ([ctypes.c_int32, ctypes.c_char_p], P),
+        "slop_heuristic_destroy": ([P], None),
+        "slop_heuristic_reset": ([P], ctypes.c_bool),
+        "slop_heuristic_act": ([P, P, actp, ctypes.c_uint32], ctypes.c_uint32),
     }
     for name, (args, res) in sigs.items():
         fn = getattr(lib, name)

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import numpy as np
 
-from .core import ActionType, SlopCore
+from ._native import DEFAULT_DATA_DIR, SlopAction
+from .core import ActionType, SlopCore, SlopError
 
 
 class RandomMaskedAgent:
@@ -56,3 +60,50 @@ class RandomMaskedAgent:
         if t == ActionType.PRODUCE_UNIT:
             return (t, *tile(m["produce_tile"]), param(m["unit_param"]))
         return (t, *tile(m["rally"]), 0)
+
+
+class HeuristicAgent:
+    """Scripted baseline (C++ ai::HeuristicAgent): builds an economy, turret defense and an
+    army, then attacks. Usable as a sparring opponent and as an evaluation yardstick.
+
+    `config` may be None (built-in defaults), a dict, a JSON string or a path to a JSON file
+    following data/schemas/heuristic_agent_config.schema.json.
+    The agent remembers its plans: call reset() whenever the env is reset.
+    """
+
+    DEFAULT_CONFIG = DEFAULT_DATA_DIR / "agents" / "heuristic_default.json"
+
+    def __init__(self, core: SlopCore, player: int, config: dict | str | Path | None = None):
+        self.core = core
+        self.player = player
+        self._lib = core._lib
+        text = None
+        if isinstance(config, dict):
+            text = json.dumps(config)
+        elif isinstance(config, Path) or (isinstance(config, str) and not config.lstrip().startswith("{")):
+            text = Path(config).read_text()
+        elif isinstance(config, str):
+            text = config
+        self._ptr = self._lib.slop_heuristic_create(player, text.encode() if text is not None else None)
+        if not self._ptr:
+            raise SlopError(self._lib.slop_last_error().decode())
+        self._buf = (SlopAction * core.spec["max_actions_per_step"])()
+
+    def act(self, flat_mask: np.ndarray | None = None) -> np.ndarray:
+        """Orders for the current state as (n, 4) uint8 rows. The mask argument is accepted
+        for interface parity with other agents; the bot checks the mask internally."""
+        n = self._lib.slop_heuristic_act(self._ptr, self.core._ptr, self._buf, len(self._buf))
+        rows = np.frombuffer(bytes(self._buf), dtype=np.uint8).reshape(-1, 4)[:n].copy()
+        return rows
+
+    def reset(self) -> None:
+        if not self._lib.slop_heuristic_reset(self._ptr):
+            raise SlopError(self._lib.slop_last_error().decode())
+
+    def close(self) -> None:
+        if getattr(self, "_ptr", None):
+            self._lib.slop_heuristic_destroy(self._ptr)
+            self._ptr = None
+
+    def __del__(self) -> None:
+        self.close()

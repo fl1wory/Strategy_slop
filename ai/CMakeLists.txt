@@ -1,6 +1,7 @@
 # Agent interface: observations, action masks, action decoding (C++)
 add_library(ai STATIC
     src/agent_env.cpp
+    src/heuristic_agent.cpp
 )
 target_include_directories(ai PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(ai PUBLIC sim)

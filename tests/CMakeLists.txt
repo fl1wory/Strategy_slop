@@ -16,6 +16,7 @@ add_executable(unit_tests
     test_match.cpp
     test_agent_env.cpp
     test_replay.cpp
+    test_heuristic.cpp
 )
 
 target_compile_definitions(unit_tests PRIVATE

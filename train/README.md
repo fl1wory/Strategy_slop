@@ -32,6 +32,8 @@ print(env.core.result())
 - Бібліотека шукається в `$SLOP_CORE_LIB`, інакше в `build/ai/libslop_core.so`.
 - Один `step()` = `action_interval_ticks` (15) тіків симуляції; до `max_actions_per_step` (4) наказів на агента.
 - `SlopCore` — низькорівневий доступ: `observe()`, `action_mask()`, `split_mask()`, `result()`, `state_hash()`.
+- Суперники: `RandomMaskedAgent` і `HeuristicAgent(env.core, player, config=None)` — скриптований бот
+  (економіка, турелі, армія, атака); `reset()` після кожного `env.reset()`.
 - Реплеї: `SlopParallelEnv(replay_dir="replays/")` зберігає реплей кожного завершеного матчу
   (`env.last_replay_path`); `slop_env.verify_replay(path)` повторно симулює його і звіряє хеші.
 - Для тестів реплеїв потрібні також `xxhash` і `jsonschema` (`.venv/bin/pip install xxhash jsonschema`).

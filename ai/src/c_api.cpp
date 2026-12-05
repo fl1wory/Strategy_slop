@@ -1,6 +1,7 @@
 #include "slop_c_api.h"
 
 #include "ai/agent_env.hpp"
+#include "ai/heuristic_agent.hpp"
 #include "sim/data_loader.hpp"
 
 #include <cstring>
@@ -12,6 +13,12 @@
 
 struct SlopSimulation {
     std::unique_ptr<slop::ai::AgentEnv> env;
+};
+
+struct SlopHeuristicAgent {
+    uint8_t player{1};
+    slop::ai::HeuristicConfig config;
+    std::unique_ptr<slop::ai::HeuristicAgent> agent;
 };
 
 namespace {
@@ -216,6 +223,43 @@ bool slop_replay_verify(const char* data_dir, const char* replay_path, SlopRepla
         out->reason = static_cast<int32_t>(v.result.reason);
         std::strncpy(out->message, v.message.c_str(), sizeof(out->message) - 1);
         return true;
+    });
+}
+
+SlopHeuristicAgent* slop_heuristic_create(int32_t player_id, const char* config_json) {
+    return guarded<SlopHeuristicAgent*>(nullptr, [&]() -> SlopHeuristicAgent* {
+        if (!valid_player(player_id)) return nullptr;
+        auto h = std::make_unique<SlopHeuristicAgent>();
+        h->player = static_cast<uint8_t>(player_id);
+        if (config_json != nullptr) h->config = slop::ai::HeuristicConfig::from_json(config_json);
+        h->agent = std::make_unique<slop::ai::HeuristicAgent>(h->player, h->config);
+        return h.release();
+    });
+}
+
+void slop_heuristic_destroy(SlopHeuristicAgent* agent) { delete agent; }
+
+bool slop_heuristic_reset(SlopHeuristicAgent* agent) {
+    return guarded(false, [&] {
+        if (agent == nullptr) {
+            set_error("null agent");
+            return false;
+        }
+        agent->agent = std::make_unique<slop::ai::HeuristicAgent>(agent->player, agent->config);
+        return true;
+    });
+}
+
+uint32_t slop_heuristic_act(SlopHeuristicAgent* agent, const SlopSimulation* sim, SlopAction* out, uint32_t capacity) {
+    return guarded<uint32_t>(0, [&]() -> uint32_t {
+        if (agent == nullptr || !valid(sim) || (out == nullptr && capacity > 0)) {
+            if (agent == nullptr) set_error("null agent");
+            return 0;
+        }
+        const std::vector<slop::ai::AgentAction> acts = agent->agent->act(*sim->env);
+        const uint32_t n = std::min<uint32_t>(capacity, static_cast<uint32_t>(acts.size()));
+        std::memcpy(out, acts.data(), n * sizeof(SlopAction));
+        return n;
     });
 }
 
