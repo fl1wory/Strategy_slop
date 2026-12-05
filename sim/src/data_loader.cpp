@@ -29,6 +29,65 @@ json parse_json_safely(const std::string& json_str, const std::string& context_n
     }
 }
 
+/// Parses an optional array of {"item": str, "count": int > 0} entries.
+std::vector<ItemCost> parse_item_list(const json& node, const char* field, const std::string& context) {
+    std::vector<ItemCost> out;
+    if (!node.contains(field)) {
+        return out;
+    }
+    if (!node[field].is_array()) {
+        throw ConfigValidationError(context + ": '" + field + "' must be an array");
+    }
+    for (const auto& c : node[field]) {
+        std::string item = c.value("item", "");
+        int64_t count = c.value("count", 0);
+        if (item.empty() || count <= 0) {
+            throw ConfigValidationError(context + " has invalid item entry in '" + field + "'");
+        }
+        out.push_back(ItemCost{item, static_cast<uint32_t>(count), {}});
+    }
+    return out;
+}
+
+/// Behaviour category derived from the building id. Unknown ids are inert (generic).
+BuildingKind kind_from_id(const std::string& id) {
+    static const std::map<std::string, BuildingKind, std::less<>> kinds = {
+        {"core", BuildingKind::core},
+        {"drill", BuildingKind::drill},
+        {"conveyor", BuildingKind::conveyor},
+        {"resource_factory", BuildingKind::resource_factory},
+        {"unit_factory", BuildingKind::unit_factory},
+        {"command_center", BuildingKind::command_center},
+        {"turret", BuildingKind::turret},
+        {"wall", BuildingKind::wall},
+        {"shield", BuildingKind::shield},
+    };
+    auto it = kinds.find(id);
+    return (it != kinds.end()) ? it->second : BuildingKind::generic;
+}
+
+float require_positive_float(const json& node, const char* field, const std::string& context) {
+    if (!node.contains(field) || !node[field].is_number()) {
+        throw ConfigValidationError(context + " missing numeric field '" + field + "'");
+    }
+    double v = node[field].get<double>();
+    if (!(v > 0.0)) {
+        throw ConfigValidationError(context + " field '" + field + "' must be > 0");
+    }
+    return static_cast<float>(v);
+}
+
+int64_t require_int(const json& node, const char* field, const std::string& context, int64_t min_value) {
+    if (!node.contains(field) || !node[field].is_number_integer()) {
+        throw ConfigValidationError(context + " missing integer field '" + field + "'");
+    }
+    int64_t v = node[field].get<int64_t>();
+    if (v < min_value) {
+        throw ConfigValidationError(context + " field '" + field + "' must be >= " + std::to_string(min_value));
+    }
+    return v;
+}
+
 } // namespace
 
 void DataLoader::load_items_from_json(GameConfig& config, const std::string& json_str) {
@@ -48,7 +107,7 @@ void DataLoader::load_items_from_json(GameConfig& config, const std::string& jso
         if (id.empty()) {
             throw ConfigValidationError("items.json: item 'id' cannot be empty");
         }
-        if (config.items_by_id.find(id) != config.items_by_id.end()) {
+        if (config.item_index.find(id) != config.item_index.end()) {
             throw ConfigValidationError("items.json: duplicate item id '" + id + "'");
         }
 
@@ -69,8 +128,11 @@ void DataLoader::load_items_from_json(GameConfig& config, const std::string& jso
             .description = desc,
             .stack_limit = static_cast<uint32_t>(stack_limit)
         };
-        config.items.push_back(cfg);
-        config.items_by_id[id] = cfg;
+        if (config.items.size() >= kMaxItemTypes) {
+            throw ConfigValidationError("items.json: too many item types (max " + std::to_string(kMaxItemTypes) + ")");
+        }
+        config.item_index[id] = ItemId::from_index(config.items.size());
+        config.items.push_back(std::move(cfg));
     }
 }
 
@@ -91,7 +153,7 @@ void DataLoader::load_recipes_from_json(GameConfig& config, const std::string& j
         if (id.empty()) {
             throw ConfigValidationError("recipes.json: recipe 'id' cannot be empty");
         }
-        if (config.recipes_by_id.find(id) != config.recipes_by_id.end()) {
+        if (config.recipe_index.find(id) != config.recipe_index.end()) {
             throw ConfigValidationError("recipes.json: duplicate recipe id '" + id + "'");
         }
 
@@ -151,10 +213,11 @@ void DataLoader::load_recipes_from_json(GameConfig& config, const std::string& j
             .building_id = building_id,
             .craft_time_ticks = static_cast<uint32_t>(craft_time),
             .inputs = std::move(inputs),
-            .output = output
+            .output = output,
+            .building = {}
         };
-        config.recipes.push_back(cfg);
-        config.recipes_by_id[id] = cfg;
+        config.recipe_index[id] = RecipeId::from_index(config.recipes.size());
+        config.recipes.push_back(std::move(cfg));
     }
 }
 
@@ -175,7 +238,7 @@ void DataLoader::load_buildings_from_json(GameConfig& config, const std::string&
         if (id.empty()) {
             throw ConfigValidationError("buildings.json: building 'id' cannot be empty");
         }
-        if (config.buildings_by_id.find(id) != config.buildings_by_id.end()) {
+        if (config.building_index.find(id) != config.building_index.end()) {
             throw ConfigValidationError("buildings.json: duplicate building id '" + id + "'");
         }
 
@@ -203,17 +266,7 @@ void DataLoader::load_buildings_from_json(GameConfig& config, const std::string&
             throw ConfigValidationError("buildings.json: building '" + id + "' build_time_ticks cannot be negative");
         }
 
-        std::vector<ItemCost> cost;
-        if (bld_node.contains("cost") && bld_node["cost"].is_array()) {
-            for (const auto& c : bld_node["cost"]) {
-                std::string item_id = c.value("item", "");
-                int64_t count = c.value("count", 0);
-                if (item_id.empty() || count <= 0) {
-                    throw ConfigValidationError("buildings.json: building '" + id + "' has invalid cost entry");
-                }
-                cost.push_back(ItemCost{item_id, static_cast<uint32_t>(count)});
-            }
-        }
+        std::vector<ItemCost> cost = parse_item_list(bld_node, "cost", "buildings.json: building '" + id + "'");
 
         PlacementRules rules{};
         if (bld_node.contains("placement_rules") && bld_node["placement_rules"].is_object()) {
@@ -227,6 +280,8 @@ void DataLoader::load_buildings_from_json(GameConfig& config, const std::string&
             spec.is_core = sp.value("is_core", false);
             spec.storage_capacity_per_item = sp.value("storage_capacity_per_item", 0u);
             spec.base_unit_cap = sp.value("base_unit_cap", 0u);
+            spec.starting_resources = parse_item_list(sp, "starting_resources",
+                                                      "buildings.json: building '" + id + "' starting_resources");
             spec.mine_interval_ticks = sp.value("mine_interval_ticks", 0u);
             spec.output_buffer_capacity = sp.value("output_buffer_capacity", 0u);
             spec.speed_tiles_per_sec = sp.value("speed_tiles_per_sec", 0.0f);
@@ -257,10 +312,11 @@ void DataLoader::load_buildings_from_json(GameConfig& config, const std::string&
             .cost = std::move(cost),
             .build_time_ticks = static_cast<uint32_t>(build_time),
             .placement_rules = rules,
-            .specific_params = spec
+            .specific_params = std::move(spec),
+            .kind = kind_from_id(id)
         };
-        config.buildings.push_back(cfg);
-        config.buildings_by_id[id] = cfg;
+        config.building_index[id] = BuildingTypeId::from_index(config.buildings.size());
+        config.buildings.push_back(std::move(cfg));
     }
 }
 
@@ -350,40 +406,100 @@ void DataLoader::load_simulation_config_from_json(GameConfig& config, const std:
     }
 }
 
-void DataLoader::validate_cross_references(const GameConfig& config) {
-    // 1. Verify recipes
-    for (const auto& rec : config.recipes) {
-        if (config.buildings_by_id.find(rec.building_id) == config.buildings_by_id.end()) {
-            throw ConfigValidationError("Cross-reference error: Recipe '" + rec.id +
-                                        "' references unknown building '" + rec.building_id + "'");
+void DataLoader::load_units_from_json(GameConfig& config, const std::string& json_str) {
+    json root = parse_json_safely(json_str, "units.json");
+    if (!root.contains("units") || !root["units"].is_array()) {
+        throw ConfigValidationError("units.json: missing root array 'units'");
+    }
+
+    for (const auto& node : root["units"]) {
+        if (!node.is_object() || !node.contains("id") || !node["id"].is_string()) {
+            throw ConfigValidationError("units.json: unit entry must be an object with string 'id'");
         }
-        for (const auto& inp : rec.inputs) {
-            if (config.items_by_id.find(inp.item_id) == config.items_by_id.end()) {
-                throw ConfigValidationError("Cross-reference error: Recipe '" + rec.id +
-                                            "' references unknown input item '" + inp.item_id + "'");
+        std::string id = node["id"].get<std::string>();
+        if (id.empty()) {
+            throw ConfigValidationError("units.json: unit 'id' cannot be empty");
+        }
+        if (config.unit_index.find(id) != config.unit_index.end()) {
+            throw ConfigValidationError("units.json: duplicate unit id '" + id + "'");
+        }
+        const std::string ctx = "units.json: unit '" + id + "'";
+
+        UnitConfig cfg{};
+        cfg.id = id;
+        cfg.name = node.value("name", id);
+        cfg.max_health = static_cast<uint32_t>(require_int(node, "max_health", ctx, 1));
+        cfg.speed_tiles_per_sec = require_positive_float(node, "speed_tiles_per_sec", ctx);
+        cfg.hitbox_radius_tiles = require_positive_float(node, "hitbox_radius_tiles", ctx);
+        if (cfg.hitbox_radius_tiles >= 1.0f) {
+            throw ConfigValidationError(ctx + " hitbox_radius_tiles must be < 1.0");
+        }
+        cfg.attack_range_tiles = require_positive_float(node, "attack_range_tiles", ctx);
+        cfg.detection_range_tiles = require_positive_float(node, "detection_range_tiles", ctx);
+        cfg.damage_per_shot = static_cast<uint32_t>(require_int(node, "damage_per_shot", ctx, 0));
+        cfg.reload_ticks = static_cast<uint32_t>(require_int(node, "reload_ticks", ctx, 1));
+        cfg.damage_type = node.value("damage_type", "");
+        cfg.armor_type = node.value("armor_type", "");
+        cfg.cost = parse_item_list(node, "cost", ctx);
+        cfg.build_time_ticks = static_cast<uint32_t>(require_int(node, "build_time_ticks", ctx, 1));
+
+        config.unit_index[id] = UnitTypeId::from_index(config.units.size());
+        config.units.push_back(std::move(cfg));
+    }
+}
+
+void DataLoader::resolve_references(GameConfig& config) {
+    auto resolve_item = [&](ItemCost& c, const std::string& owner) {
+        c.item = config.item_id(c.item_name);
+        if (!c.item.is_valid()) {
+            throw ConfigValidationError("Cross-reference error: " + owner +
+                                        " references unknown item '" + c.item_name + "'");
+        }
+    };
+
+    // 1. Recipes
+    for (auto& rec : config.recipes) {
+        const std::string owner = "Recipe '" + rec.id + "'";
+        rec.building = config.building_type_id(rec.building_id);
+        if (!rec.building.is_valid()) {
+            throw ConfigValidationError("Cross-reference error: " + owner +
+                                        " references unknown building '" + rec.building_id + "'");
+        }
+        for (auto& inp : rec.inputs) {
+            resolve_item(inp, owner);
+        }
+        resolve_item(rec.output, owner);
+    }
+
+    // 2. Buildings
+    for (auto& bld : config.buildings) {
+        const std::string owner = "Building '" + bld.id + "'";
+        for (auto& c : bld.cost) {
+            resolve_item(c, owner);
+        }
+        for (auto& c : bld.specific_params.starting_resources) {
+            resolve_item(c, owner);
+        }
+        auto& sp = bld.specific_params;
+        if (!sp.ammo_item_id.empty()) {
+            sp.ammo_item = config.item_id(sp.ammo_item_id);
+            if (!sp.ammo_item.is_valid()) {
+                throw ConfigValidationError("Cross-reference error: " + owner +
+                                            " references unknown ammo item '" + sp.ammo_item_id + "'");
             }
-        }
-        if (config.items_by_id.find(rec.output.item_id) == config.items_by_id.end()) {
-            throw ConfigValidationError("Cross-reference error: Recipe '" + rec.id +
-                                        "' references unknown output item '" + rec.output.item_id + "'");
         }
     }
 
-    // 2. Verify buildings
-    for (const auto& bld : config.buildings) {
-        for (const auto& c : bld.cost) {
-            if (config.items_by_id.find(c.item_id) == config.items_by_id.end()) {
-                throw ConfigValidationError("Cross-reference error: Building '" + bld.id +
-                                            "' references unknown cost item '" + c.item_id + "'");
-            }
-        }
-        if (!bld.specific_params.ammo_item_id.empty()) {
-            if (config.items_by_id.find(bld.specific_params.ammo_item_id) == config.items_by_id.end()) {
-                throw ConfigValidationError("Cross-reference error: Building '" + bld.id +
-                                            "' references unknown ammo item '" + bld.specific_params.ammo_item_id + "'");
-            }
+    // 3. Units
+    for (auto& unit : config.units) {
+        for (auto& c : unit.cost) {
+            resolve_item(c, "Unit '" + unit.id + "'");
         }
     }
+
+    // 4. Well-known ore items (optional: a config without them just has no mining)
+    config.ore_item_iron = config.item_id("iron_ore");
+    config.ore_item_copper = config.item_id("copper_ore");
 }
 
 GameConfig DataLoader::load_from_directory(const std::string& data_dir) {
@@ -409,7 +525,12 @@ GameConfig DataLoader::load_from_directory(const std::string& data_dir) {
         load_simulation_config_from_json(config, read_file_to_string(map_gen_path.string()));
     }
 
-    validate_cross_references(config);
+    fs::path units_path = dir / "units.json";
+    if (fs::exists(units_path)) {
+        load_units_from_json(config, read_file_to_string(units_path.string()));
+    }
+
+    resolve_references(config);
 
     return config;
 }

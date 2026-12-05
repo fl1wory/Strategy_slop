@@ -5,8 +5,8 @@
 #include "sim/building.hpp"
 #include "sim/config.hpp"
 
+#include <array>
 #include <vector>
-#include <string>
 #include <cstdint>
 
 namespace slop {
@@ -16,7 +16,7 @@ struct ConveyorTile {
     Vec2i pos{0, 0};
     Direction direction{Direction::right};
     bool has_item{false};
-    std::string item_id;
+    ItemId item{};
     uint32_t progress_ticks{0};
     Direction last_serviced_dir{Direction::none}; // For round-robin merge arbitration
     uint32_t conveyor_id{0}; // Entity ID / index for deterministic tie-breaking
@@ -35,7 +35,7 @@ public:
 
     /// Injects an item directly onto a conveyor tile (e.g. from drill/factory/test).
     /// Returns true if accepted (slot was empty).
-    bool inject_item(Vec2i pos, const std::string& item_id);
+    bool inject_item(Vec2i pos, ItemId item);
 
     /// Checks if a conveyor exists at pos.
     [[nodiscard]] bool has_conveyor(Vec2i pos) const noexcept;
@@ -73,6 +73,33 @@ private:
 
     std::vector<ConveyorTile> conveyors_;
     std::vector<int32_t> grid_; // Flat 128x128 map index into conveyors_ (-1 if none)
+
+    /// Item state a conveyor will have after the current tick commits.
+    struct NextState {
+        bool has_item{false};
+        ItemId item{};
+        uint32_t progress_ticks{0};
+        Direction last_serviced_dir{Direction::none};
+    };
+
+    /// Up to 4 neighbouring conveyors whose ready item points into a given conveyor,
+    /// in ascending conveyor-vector index order.
+    struct IncomingCandidates {
+        std::array<int32_t, 4> idx{-1, -1, -1, -1};
+        uint8_t count{0};
+    };
+
+    // Per-tick scratch buffers, reused across ticks (no allocations once capacity is reached)
+    std::vector<uint8_t> is_ready_;
+    std::vector<int32_t> target_conv_;
+    std::vector<Building*> target_bld_;
+    std::vector<IncomingCandidates> incoming_;
+    std::vector<int32_t> selected_pred_;
+    std::vector<uint8_t> will_move_;
+    std::vector<uint8_t> color_;
+    std::vector<size_t> path_;
+    std::vector<size_t> bld_deliveries_;
+    std::vector<NextState> next_states_;
 };
 
 } // namespace slop

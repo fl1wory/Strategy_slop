@@ -25,19 +25,20 @@ constexpr uint64_t FNV_PRIME  = 1099511628211ULL;
     return fnv_hash_bytes(h, &v, sizeof(v));
 }
 
-[[nodiscard]] uint64_t fnv_hash_string(uint64_t h, const std::string& s) noexcept {
-    h = fnv_hash_u32(h, static_cast<uint32_t>(s.size()));
-    return fnv_hash_bytes(h, s.data(), s.size());
-}
 
 } // namespace
 
 Simulation::Simulation(const GameConfig& config, uint64_t seed)
-    : config_(config), rng_(seed), map_(), buildings_(map_, config), conveyors_(map_, buildings_, config) {
+    : config_(config),
+      conveyor_type_(config.first_building_of_kind(BuildingKind::conveyor)),
+      rng_(seed), map_(), buildings_(map_, config), conveyors_(map_, buildings_, config),
+      units_(map_, buildings_, config) {
+    scratch_destroyed_.reserve(64);
     map_.generate(seed, config_.map_gen);
 
     conveyors_.clear();
     buildings_.init_cores();
+    units_.reset();
 }
 
 StepStats Simulation::step(const std::vector<PlayerCommand>& commands_p1,
@@ -60,7 +61,11 @@ StepStats Simulation::step(const std::vector<PlayerCommand>& commands_p1,
     // Phase 4: Conveyor logistics
     conveyors_.tick();
 
-    // Phase 7: Cleanup destroyed buildings
+    // Phase 5: Unit spawn & movement
+    units_.update();
+
+    // Phase 7: Cleanup dead units and destroyed buildings
+    units_.remove_dead();
     cleanup_destroyed();
 
     return stats;
@@ -74,6 +79,10 @@ void Simulation::execute_commands(uint8_t player_id,
     for (const auto& cmd : commands) {
         switch (cmd.type) {
         case CommandType::build: {
+            if (footprint_blocked_by_units(cmd.building_type, cmd.pos)) {
+                ++rejected_count;
+                break;
+            }
             BuildResult r = buildings_.build(player_id, cmd.building_type, cmd.pos, cmd.direction);
             if (r != BuildResult::success) {
                 ++rejected_count;
@@ -81,7 +90,7 @@ void Simulation::execute_commands(uint8_t player_id,
             break;
         }
         case CommandType::build_conveyor: {
-            BuildResult r = buildings_.build(player_id, "conveyor", cmd.pos, cmd.direction);
+            BuildResult r = buildings_.build(player_id, conveyor_type_, cmd.pos, cmd.direction);
             if (r == BuildResult::success) {
                 conveyors_.register_conveyor(cmd.pos, cmd.direction);
             } else {
@@ -92,7 +101,7 @@ void Simulation::execute_commands(uint8_t player_id,
         case CommandType::demolish: {
             // Find which building occupies this tile and unregister conveyor if needed
             Building* b = buildings_.get_building_at(cmd.pos);
-            bool was_conveyor = (b != nullptr && b->config_id == "conveyor");
+            bool was_conveyor = (b != nullptr && b->kind == BuildingKind::conveyor);
             DemolishResult r = buildings_.demolish(player_id, cmd.pos);
             if (r == DemolishResult::success) {
                 if (was_conveyor) {
@@ -108,28 +117,51 @@ void Simulation::execute_commands(uint8_t player_id,
             if (b == nullptr || b->owner_player_id != player_id) {
                 ++rejected_count;
             } else {
-                if (!buildings_.set_recipe(b, cmd.recipe_id)) {
+                if (!buildings_.set_recipe(b, cmd.recipe)) {
                     ++rejected_count;
                 }
             }
             break;
         }
+        case CommandType::produce_unit: {
+            if (buildings_.order_unit(player_id, cmd.pos, cmd.unit_type) != ProduceResult::success) {
+                ++rejected_count;
+            }
+            break;
+        }
+        case CommandType::set_rally_point: {
+            if (!units_.set_rally_point(player_id, cmd.pos)) {
+                ++rejected_count;
+            }
+            break;
+        }
+        default:
+            ++rejected_count;
+            break;
         }
     }
 }
 
+bool Simulation::footprint_blocked_by_units(BuildingTypeId type, Vec2i pos) const {
+    const BuildingConfig* cfg = config_.building(type);
+    if (cfg == nullptr || cfg->kind == BuildingKind::conveyor) {
+        return false; // unknown types are rejected by build(); conveyors are walkable
+    }
+    return units_.any_unit_overlaps(pos, cfg->width_tiles, cfg->height_tiles);
+}
+
 void Simulation::cleanup_destroyed() {
-    // Collect handles of buildings with health <= 0
-    std::vector<Handle> to_destroy;
+    // Collect handles of buildings with health == 0
+    scratch_destroyed_.clear();
     buildings_.pool().for_each([&](Handle h, const Building& b) {
-        if (b.current_health <= 0) {
-            to_destroy.push_back(h);
+        if (b.current_health == 0) {
+            scratch_destroyed_.push_back(h);
         }
     });
 
-    for (Handle h : to_destroy) {
+    for (Handle h : scratch_destroyed_) {
         const Building* b = buildings_.get_building(h);
-        if (b != nullptr && b->config_id == "conveyor") {
+        if (b != nullptr && b->kind == BuildingKind::conveyor) {
             conveyors_.unregister_conveyor(b->top_left);
         }
         buildings_.destroy_building(h);
@@ -155,21 +187,21 @@ uint64_t Simulation::compute_state_hash() const noexcept {
     buildings_.pool().for_each([&](Handle handle, const Building& b) {
         h = fnv_hash_u32(h, handle.index);
         h = fnv_hash_u32(h, handle.generation);
-        h = fnv_hash_string(h, b.config_id);
+        h = fnv_hash_u32(h, b.type.value);
         h = fnv_hash_u32(h, static_cast<uint32_t>(b.owner_player_id));
         h = fnv_hash_u32(h, static_cast<uint32_t>(b.top_left.x));
         h = fnv_hash_u32(h, static_cast<uint32_t>(b.top_left.y));
         h = fnv_hash_u32(h, b.current_health);
         h = fnv_hash_u32(h, static_cast<uint32_t>(b.state));
         h = fnv_hash_u32(h, b.build_progress_ticks);
-        h = fnv_hash_string(h, b.active_recipe_id);
+        h = fnv_hash_u32(h, b.active_recipe.value);
         h = fnv_hash_u32(h, b.craft_progress_ticks);
 
-        // Inventory contents (std::map traversal is deterministic by key)
-        for (const auto& [item_id, count] : b.inventory.items()) {
-            h = fnv_hash_string(h, item_id);
+        // Inventory contents (ascending ItemId)
+        b.inventory.for_each_item([&](ItemId item, uint32_t count) {
+            h = fnv_hash_u32(h, item.value);
             h = fnv_hash_u32(h, count);
-        }
+        });
         ++building_count;
     });
     h = fnv_hash_u32(h, building_count);
@@ -182,12 +214,45 @@ uint64_t Simulation::compute_state_hash() const noexcept {
         h = fnv_hash_u32(h, static_cast<uint32_t>(c.direction));
         h = fnv_hash_u32(h, c.has_item ? 1u : 0u);
         if (c.has_item) {
-            h = fnv_hash_string(h, c.item_id);
+            h = fnv_hash_u32(h, c.item.value);
             h = fnv_hash_u32(h, c.progress_ticks);
             ++conv_items;
         }
     }
     h = fnv_hash_u32(h, conv_items);
+
+    // 6. Units (ascending slot index) and per-player navigation goals
+    uint32_t unit_count = 0;
+    units_.pool().for_each([&](Handle handle, const Unit& u) {
+        h = fnv_hash_u32(h, handle.index);
+        h = fnv_hash_u32(h, handle.generation);
+        h = fnv_hash_u32(h, u.type.value);
+        h = fnv_hash_u32(h, u.owner_player_id);
+        h = fnv_hash_u32(h, static_cast<uint32_t>(u.pos.x.raw));
+        h = fnv_hash_u32(h, static_cast<uint32_t>(u.pos.y.raw));
+        h = fnv_hash_u32(h, static_cast<uint32_t>(u.vel.x.raw));
+        h = fnv_hash_u32(h, static_cast<uint32_t>(u.vel.y.raw));
+        h = fnv_hash_u32(h, u.current_health);
+        h = fnv_hash_u32(h, u.reload_cooldown_ticks);
+        ++unit_count;
+    });
+    h = fnv_hash_u32(h, unit_count);
+    for (uint8_t p = 1; p <= 2; ++p) {
+        auto rally = units_.rally_point(p);
+        h = fnv_hash_u32(h, rally.has_value() ? 1u : 0u);
+        if (rally) {
+            h = fnv_hash_u32(h, static_cast<uint32_t>(rally->x));
+            h = fnv_hash_u32(h, static_cast<uint32_t>(rally->y));
+        }
+    }
+
+    // 7. Unit factory queues
+    buildings_.pool().for_each([&](Handle, const Building& b) {
+        if (b.kind == BuildingKind::unit_factory) {
+            h = fnv_hash_u32(h, b.queued_unit.value);
+            h = fnv_hash_u32(h, b.unit_progress_ticks);
+        }
+    });
 
     return h;
 }

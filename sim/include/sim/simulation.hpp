@@ -5,9 +5,9 @@
 #include "sim/map.hpp"
 #include "sim/building.hpp"
 #include "sim/conveyor.hpp"
+#include "sim/unit.hpp"
 
 #include <vector>
-#include <string>
 #include <cstdint>
 
 namespace slop {
@@ -18,16 +18,19 @@ enum class CommandType : uint8_t {
     build_conveyor = 1,
     demolish = 2,
     set_recipe = 3,
-    // produce_unit and set_rally_point are reserved for later stages
+    produce_unit = 4,    // pos = any tile of the unit factory, unit_type = what to build
+    set_rally_point = 5, // pos = target tile (flow-field goal for the player's units)
 };
 
-/// A single command from one player.
+/// A single command from one player. All references are typed config ids;
+/// translate JSON/agent strings with GameConfig::*_id() before submitting.
 struct PlayerCommand {
     CommandType type{CommandType::build};
-    std::string building_type;
+    BuildingTypeId building_type{};
     Vec2i pos{0, 0};
     Direction direction{Direction::none};
-    std::string recipe_id;
+    RecipeId recipe{};
+    UnitTypeId unit_type{};
 };
 
 /// Per-tick statistics reported after each step.
@@ -41,10 +44,12 @@ struct StepStats {
 ///
 /// Tick pipeline (docs/06, phases implemented so far):
 ///   Phase 1: Increment tick
-///   Phase 2: Execute player commands (build, demolish, set_recipe, build_conveyor)
-///   Phase 3: Production (drills, factories)
+///   Phase 2: Execute player commands (build, demolish, set_recipe, build_conveyor,
+///            produce_unit, set_rally_point)
+///   Phase 3: Production (drills, resource factories, unit assembly)
 ///   Phase 4: Conveyor logistics
-///   Phase 7: Cleanup (remove destroyed buildings)
+///   Phase 5: Unit spawn, flow-field navigation, collisions
+///   Phase 7: Cleanup (remove dead units and destroyed buildings)
 class Simulation {
 public:
     /// Constructs a fully initialized simulation world.
@@ -64,27 +69,34 @@ public:
     [[nodiscard]] const Map& map() const noexcept { return map_; }
     [[nodiscard]] const BuildingSystem& buildings() const noexcept { return buildings_; }
     [[nodiscard]] const ConveyorSystem& conveyors() const noexcept { return conveyors_; }
+    [[nodiscard]] const UnitSystem& units() const noexcept { return units_; }
     [[nodiscard]] const Rng& rng() const noexcept { return rng_; }
 
     /// Mutable access (for internal use only; test helpers).
     [[nodiscard]] BuildingSystem& buildings_mut() noexcept { return buildings_; }
     [[nodiscard]] ConveyorSystem& conveyors_mut() noexcept { return conveyors_; }
+    [[nodiscard]] UnitSystem& units_mut() noexcept { return units_; }
 
     /// Computes a deterministic 64-bit hash of the entire simulation state:
-    /// map tiles, buildings (including inventories), conveyor items, RNG state.
+    /// map tiles, buildings (including inventories), conveyor items, units, rally points, RNG state.
     [[nodiscard]] uint64_t compute_state_hash() const noexcept;
 
 private:
     void execute_commands(uint8_t player_id, const std::vector<PlayerCommand>& commands,
                           uint32_t& rejected_count);
     void cleanup_destroyed();
+    [[nodiscard]] bool footprint_blocked_by_units(BuildingTypeId type, Vec2i pos) const;
 
     const GameConfig& config_;
+    BuildingTypeId conveyor_type_{};
     uint32_t current_tick_{0};
     Rng rng_;
     Map map_;
     BuildingSystem buildings_;
     ConveyorSystem conveyors_;
+    UnitSystem units_;
+
+    std::vector<Handle> scratch_destroyed_;
 };
 
 } // namespace slop

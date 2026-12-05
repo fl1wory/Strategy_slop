@@ -2,7 +2,10 @@
 #include "sim/simulation.hpp"
 #include "sim/data_loader.hpp"
 
+#include "test_helpers.hpp"
+
 using namespace slop;
+using namespace slop::test;
 
 #ifndef TEST_DATA_DIR
 #define TEST_DATA_DIR "data"
@@ -35,10 +38,10 @@ TEST_F(SimulationTest, InitialStateAndReadOnlyAccess) {
     EXPECT_EQ(core2->current_health, 10000u);
 
     // Initial resources per docs/06
-    EXPECT_EQ(core1->inventory.get_count("iron_plate"), 100u);
-    EXPECT_EQ(core1->inventory.get_count("copper_wire"), 50u);
-    EXPECT_EQ(core1->inventory.get_count("ammo_pack"), 20u);
-    EXPECT_EQ(core1->inventory.get_count("circuit"), 0u);
+    EXPECT_EQ(core1->inventory.get_count(I("iron_plate")), 100u);
+    EXPECT_EQ(core1->inventory.get_count(I("copper_wire")), 50u);
+    EXPECT_EQ(core1->inventory.get_count(I("ammo_pack")), 20u);
+    EXPECT_EQ(core1->inventory.get_count(I("circuit")), 0u);
 
     // Read-only getters
     EXPECT_EQ(sim.map().width(), 128u);
@@ -66,10 +69,10 @@ TEST_F(SimulationTest, DeterministicStateHash) {
     std::vector<PlayerCommand> cmds = {
         PlayerCommand{
             .type = CommandType::build,
-            .building_type = "wall",
+            .building_type = B("wall"),
             .pos = {20, 20},
             .direction = Direction::none,
-            .recipe_id = ""
+            .recipe = {}
         }
     };
 
@@ -89,10 +92,10 @@ TEST_F(SimulationTest, CommandExecutionAndRejection) {
     // Valid build command
     PlayerCommand build_wall{
         .type = CommandType::build,
-        .building_type = "wall",
+        .building_type = B("wall"),
         .pos = {20, 20},
         .direction = Direction::none,
-        .recipe_id = ""
+        .recipe = {}
     };
 
     StepStats stats = sim.step({build_wall});
@@ -101,15 +104,15 @@ TEST_F(SimulationTest, CommandExecutionAndRejection) {
 
     const Building* wall = sim.buildings().get_building_at({20, 20});
     ASSERT_NE(wall, nullptr);
-    EXPECT_EQ(wall->config_id, "wall");
+    EXPECT_EQ(wall->type, B("wall"));
 
     // Invalid build command (out of bounds)
     PlayerCommand oob_build{
         .type = CommandType::build,
-        .building_type = "wall",
+        .building_type = B("wall"),
         .pos = {-1, 50},
         .direction = Direction::none,
-        .recipe_id = ""
+        .recipe = {}
     };
 
     uint64_t hash_before = sim.compute_state_hash();
@@ -121,10 +124,10 @@ TEST_F(SimulationTest, CommandExecutionAndRejection) {
     // Valid demolish command
     PlayerCommand demolish_wall{
         .type = CommandType::demolish,
-        .building_type = "",
+        .building_type = {},
         .pos = {20, 20},
         .direction = Direction::none,
-        .recipe_id = ""
+        .recipe = {}
     };
 
     stats = sim.step({demolish_wall});
@@ -142,30 +145,32 @@ TEST_F(SimulationTest, CommandExecutionAndRejection) {
 // 4. Tick 690: 10th circuit finishes and exports into Core (Core has 10 circuits)
 // 5. Tick 691: Order unit_factory (cost: 50 iron_plate, 10 circuit; build time: 150 ticks)
 // 6. Tick 840: unit_factory finishes construction and is READY (active)!
-TEST_F(SimulationTest, FastScoutOpeningBenchmarkTick840) {
+// 7. Tick 841: Order scout_unit (build time: 90 ticks)
+// 8. Tick 930: First unit spawns
+TEST_F(SimulationTest, FastScoutOpeningBenchmarkTick930) {
     Simulation sim(config, 1337ULL);
 
     // Initial resources in Core 1
     const Building* core = sim.buildings().get_core(1);
     ASSERT_NE(core, nullptr);
-    EXPECT_EQ(core->inventory.get_count("iron_plate"), 100u);
-    EXPECT_EQ(core->inventory.get_count("copper_wire"), 50u);
+    EXPECT_EQ(core->inventory.get_count(I("iron_plate")), 100u);
+    EXPECT_EQ(core->inventory.get_count(I("copper_wire")), 50u);
 
     // Step 1 (Tick 1): Order resource_factory at (20, 16) directly adjacent to Core (16, 16, 4x4)
     // Cost: 25 iron_plate, 15 copper_wire. Build time: 90 ticks.
     PlayerCommand build_rf{
         .type = CommandType::build,
-        .building_type = "resource_factory",
+        .building_type = B("resource_factory"),
         .pos = {20, 16},
         .direction = Direction::none,
-        .recipe_id = ""
+        .recipe = {}
     };
 
     StepStats stats = sim.step({build_rf});
     EXPECT_EQ(stats.rejected_commands_p1, 0u);
     EXPECT_EQ(sim.current_tick(), 1u);
-    EXPECT_EQ(core->inventory.get_count("iron_plate"), 75u);
-    EXPECT_EQ(core->inventory.get_count("copper_wire"), 35u);
+    EXPECT_EQ(core->inventory.get_count(I("iron_plate")), 75u);
+    EXPECT_EQ(core->inventory.get_count(I("copper_wire")), 35u);
 
     const Building* rf = sim.buildings().get_building_at({20, 16});
     ASSERT_NE(rf, nullptr);
@@ -191,12 +196,12 @@ TEST_F(SimulationTest, FastScoutOpeningBenchmarkTick840) {
     ASSERT_NE(core_mut, nullptr);
     ASSERT_NE(rf_mut, nullptr);
 
-    ASSERT_TRUE(sim.buildings_mut().set_recipe(rf_mut, "recipe_circuit"));
+    ASSERT_TRUE(sim.buildings_mut().set_recipe(rf_mut, R("recipe_circuit")));
 
-    core_mut->inventory.remove("iron_plate", 10);
-    core_mut->inventory.remove("copper_wire", 20);
-    uint32_t added_fe = rf_mut->inventory.add("iron_plate", 10);
-    uint32_t added_cu = rf_mut->inventory.add("copper_wire", 20);
+    core_mut->inventory.remove(I("iron_plate"), 10);
+    core_mut->inventory.remove(I("copper_wire"), 20);
+    uint32_t added_fe = rf_mut->inventory.add(I("iron_plate"), 10);
+    uint32_t added_cu = rf_mut->inventory.add(I("copper_wire"), 20);
     EXPECT_EQ(added_fe, 10u);
     EXPECT_EQ(added_cu, 20u);
 
@@ -212,24 +217,24 @@ TEST_F(SimulationTest, FastScoutOpeningBenchmarkTick840) {
 
     EXPECT_EQ(sim.current_tick(), 690u);
     // At tick 690, all 10 circuits are crafted and safely in Core inventory!
-    EXPECT_EQ(core->inventory.get_count("circuit"), 10u);
-    EXPECT_EQ(core->inventory.get_count("iron_plate"), 65u);
+    EXPECT_EQ(core->inventory.get_count(I("circuit")), 10u);
+    EXPECT_EQ(core->inventory.get_count(I("iron_plate")), 65u);
 
     // Step 691 (Tick 691): Order unit_factory at (16, 20) adjacent to Core (3x3)
     // Cost: 50 iron_plate, 10 circuit. Build time: 150 ticks.
     PlayerCommand build_uf{
         .type = CommandType::build,
-        .building_type = "unit_factory",
+        .building_type = B("unit_factory"),
         .pos = {16, 20},
         .direction = Direction::none,
-        .recipe_id = ""
+        .recipe = {}
     };
 
     stats = sim.step({build_uf});
     EXPECT_EQ(stats.rejected_commands_p1, 0u);
     EXPECT_EQ(sim.current_tick(), 691u);
-    EXPECT_EQ(core->inventory.get_count("iron_plate"), 15u);
-    EXPECT_EQ(core->inventory.get_count("circuit"), 0u);
+    EXPECT_EQ(core->inventory.get_count(I("iron_plate")), 15u);
+    EXPECT_EQ(core->inventory.get_count(I("circuit")), 0u);
 
     const Building* uf = sim.buildings().get_building_at({16, 20});
     ASSERT_NE(uf, nullptr);
@@ -251,4 +256,28 @@ TEST_F(SimulationTest, FastScoutOpeningBenchmarkTick840) {
     EXPECT_EQ(sim.current_tick(), 840u);
     EXPECT_EQ(uf->build_progress_ticks, 150u);
     EXPECT_EQ(uf->state, BuildingState::active);
+
+    // Step 841 (Tick 841): Order the first scout_unit (5 iron_plate + 4 copper_wire from Core).
+    // The factory became active during tick 840 (after command execution), so 841 is the
+    // first tick it can accept an order.
+    PlayerCommand order_scout{
+        .type = CommandType::produce_unit,
+        .pos = {16, 20},
+        .unit_type = U("scout_unit")
+    };
+    stats = sim.step({order_scout});
+    EXPECT_EQ(stats.rejected_commands_p1, 0u);
+    EXPECT_EQ(core->inventory.get_count(I("iron_plate")), 10u);
+    EXPECT_EQ(core->inventory.get_count(I("copper_wire")), 11u);
+
+    // Assembly takes 90 ticks (841..930)
+    for (uint32_t t = 842; t <= 929; ++t) {
+        sim.step({});
+        EXPECT_EQ(sim.units().unit_count(1), 0u);
+    }
+
+    // Tick 930: first combat unit appears on the map (docs/08 §2.4: T_first_unit = 930)
+    sim.step({});
+    EXPECT_EQ(sim.current_tick(), 930u);
+    EXPECT_EQ(sim.units().unit_count(1), 1u);
 }

@@ -6,7 +6,10 @@
 #include <vector>
 #include <string>
 
+#include "test_helpers.hpp"
+
 using namespace slop;
+using namespace slop::test;
 
 #ifndef TEST_DATA_DIR
 #define TEST_DATA_DIR "data"
@@ -26,7 +29,9 @@ protected:
         Handle handle = building_sys->pool().emplace();
         Building* b = building_sys->pool().get(handle);
         b->handle = handle;
-        b->config_id = type;
+        b->type = B(type);
+        const BuildingConfig* cfg = config.building(b->type);
+        b->kind = (cfg != nullptr) ? cfg->kind : BuildingKind::generic; // unknown name -> inert storage
         b->owner_player_id = 1;
         b->top_left = pos;
         b->width = w;
@@ -65,7 +70,7 @@ TEST_F(ProductionTest, DrillProductionRate4TilesMatchesAudit) {
 
     Building* drill = create_active_building("drill", {10, 10}, 2, 2);
     drill->inventory.set_default_stack_limit(0);
-    drill->inventory.set_stack_limit("iron_ore", 10);
+    drill->inventory.set_stack_limit(I("iron_ore"), 10);
 
     // Create an adjacent storage building at (12, 10) with large capacity (unlimited queue)
     Building* storage = create_active_building("storage", {12, 10}, 2, 2);
@@ -77,7 +82,7 @@ TEST_F(ProductionTest, DrillProductionRate4TilesMatchesAudit) {
         conveyor_sys->tick();
     }
 
-    uint32_t total_mined = storage->inventory.get_count("iron_ore") + drill->inventory.get_count("iron_ore");
+    uint32_t total_mined = storage->inventory.get_count(I("iron_ore")) + drill->inventory.get_count(I("iron_ore"));
 
     // Per docs/08_consistency_review.md section 2.1:
     // Rate = 4 tiles * (30 ticks/s) / (45 ticks) = 120 / 45 = 8 / 3 ≈ 2.67 ore/s
@@ -100,7 +105,7 @@ TEST_F(ProductionTest, DrillProductionRate2TilesMatchesAudit) {
 
     Building* drill = create_active_building("drill", {10, 10}, 2, 2);
     drill->inventory.set_default_stack_limit(0);
-    drill->inventory.set_stack_limit("iron_ore", 10);
+    drill->inventory.set_stack_limit(I("iron_ore"), 10);
 
     Building* storage = create_active_building("storage", {12, 10}, 2, 2);
     storage->inventory.set_default_stack_limit(10000);
@@ -110,7 +115,7 @@ TEST_F(ProductionTest, DrillProductionRate2TilesMatchesAudit) {
         conveyor_sys->tick();
     }
 
-    uint32_t total_mined = storage->inventory.get_count("iron_ore") + drill->inventory.get_count("iron_ore");
+    uint32_t total_mined = storage->inventory.get_count(I("iron_ore")) + drill->inventory.get_count(I("iron_ore"));
     // 2 tiles * 30 / 45 * 60 s = 80 ore/min (docs/08 section 2.1)
     EXPECT_EQ(total_mined, 80u);
 
@@ -129,7 +134,7 @@ TEST_F(ProductionTest, DrillStopsWhenBufferIsFull) {
     // Drill isolated with NO output ports
     Building* drill = create_active_building("drill", {10, 10}, 2, 2);
     drill->inventory.set_default_stack_limit(0);
-    drill->inventory.set_stack_limit("iron_ore", 10);
+    drill->inventory.set_stack_limit(I("iron_ore"), 10);
 
     // Run for 300 ticks (well past buffer capacity of 10)
     for (uint32_t tick = 0; tick < 300; ++tick) {
@@ -138,104 +143,104 @@ TEST_F(ProductionTest, DrillStopsWhenBufferIsFull) {
     }
 
     // Buffer is capped at 10, no items lost or overflowed
-    EXPECT_EQ(drill->inventory.get_count("iron_ore"), 10u);
-    EXPECT_EQ(drill->inventory.get_free_space("iron_ore"), 0u);
+    EXPECT_EQ(drill->inventory.get_count(I("iron_ore")), 10u);
+    EXPECT_EQ(drill->inventory.get_free_space(I("iron_ore")), 0u);
 }
 
 // 2. Circuit craft time test:
 // recipe_circuit completes in exactly 60 ticks (2.0 s), 10 circuits in 600 ticks (20.0 s)
 TEST_F(ProductionTest, RecipeCircuitCraftTimeMatchesConfig) {
     Building* factory = create_active_building("resource_factory", {10, 10}, 2, 2);
-    ASSERT_TRUE(building_sys->set_recipe(factory, "recipe_circuit"));
+    ASSERT_TRUE(building_sys->set_recipe(factory, R("recipe_circuit")));
 
     // Provide inputs for 1 circuit: 1 iron_plate, 2 copper_wire
-    factory->inventory.add("iron_plate", 1);
-    factory->inventory.add("copper_wire", 2);
+    factory->inventory.add(I("iron_plate"), 1);
+    factory->inventory.add(I("copper_wire"), 2);
 
     // At tick 0, craft starts and inputs are consumed
     building_sys->update_production(conveyor_sys.get());
-    EXPECT_EQ(factory->inventory.get_count("iron_plate"), 0u);
-    EXPECT_EQ(factory->inventory.get_count("copper_wire"), 0u);
-    EXPECT_EQ(factory->inventory.get_count("circuit"), 0u);
+    EXPECT_EQ(factory->inventory.get_count(I("iron_plate")), 0u);
+    EXPECT_EQ(factory->inventory.get_count(I("copper_wire")), 0u);
+    EXPECT_EQ(factory->inventory.get_count(I("circuit")), 0u);
     EXPECT_EQ(factory->craft_progress_ticks, 1u);
 
     // Run 58 more ticks (total 59 ticks elapsed)
     for (uint32_t tick = 1; tick < 59; ++tick) {
         building_sys->update_production(conveyor_sys.get());
-        EXPECT_EQ(factory->inventory.get_count("circuit"), 0u);
+        EXPECT_EQ(factory->inventory.get_count(I("circuit")), 0u);
     }
 
     // On tick 60, craft finishes and exactly 1 circuit is added to output buffer
     building_sys->update_production(conveyor_sys.get());
-    EXPECT_EQ(factory->inventory.get_count("circuit"), 1u);
+    EXPECT_EQ(factory->inventory.get_count(I("circuit")), 1u);
     EXPECT_EQ(factory->craft_progress_ticks, 0u);
 
     // Now test 10 circuits in 600 ticks (docs/08 line 59: "10 * 60 ticks = 600 ticks = 20.0 s")
     factory->inventory.clear();
-    factory->inventory.add("iron_plate", 10);
-    factory->inventory.add("copper_wire", 20);
+    factory->inventory.add(I("iron_plate"), 10);
+    factory->inventory.add(I("copper_wire"), 20);
 
     for (uint32_t tick = 0; tick < 600; ++tick) {
         building_sys->update_production(conveyor_sys.get());
     }
 
-    EXPECT_EQ(factory->inventory.get_count("circuit"), 10u);
-    EXPECT_EQ(factory->inventory.get_count("iron_plate"), 0u);
-    EXPECT_EQ(factory->inventory.get_count("copper_wire"), 0u);
+    EXPECT_EQ(factory->inventory.get_count(I("circuit")), 10u);
+    EXPECT_EQ(factory->inventory.get_count(I("iron_plate")), 0u);
+    EXPECT_EQ(factory->inventory.get_count(I("copper_wire")), 0u);
 }
 
 // 3. Factory blocking and unblocking test:
 // Blocks on lack of inputs or full output buffer, unblocks immediately when resolved
 TEST_F(ProductionTest, FactoryBlockingAndUnblocking) {
     Building* factory = create_active_building("resource_factory", {10, 10}, 2, 2);
-    ASSERT_TRUE(building_sys->set_recipe(factory, "recipe_circuit"));
+    ASSERT_TRUE(building_sys->set_recipe(factory, R("recipe_circuit")));
 
     // Scenario A: Lack of inputs (has 1 iron_plate, but only 1 copper_wire instead of 2)
-    factory->inventory.add("iron_plate", 1);
-    factory->inventory.add("copper_wire", 1);
+    factory->inventory.add(I("iron_plate"), 1);
+    factory->inventory.add(I("copper_wire"), 1);
 
     for (uint32_t tick = 0; tick < 100; ++tick) {
         building_sys->update_production(conveyor_sys.get());
     }
     // Blocked: cannot craft, inputs remain
-    EXPECT_EQ(factory->inventory.get_count("circuit"), 0u);
-    EXPECT_EQ(factory->inventory.get_count("iron_plate"), 1u);
-    EXPECT_EQ(factory->inventory.get_count("copper_wire"), 1u);
+    EXPECT_EQ(factory->inventory.get_count(I("circuit")), 0u);
+    EXPECT_EQ(factory->inventory.get_count(I("iron_plate")), 1u);
+    EXPECT_EQ(factory->inventory.get_count(I("copper_wire")), 1u);
     EXPECT_EQ(factory->craft_progress_ticks, 0u);
 
     // Unblock by adding the 2nd copper_wire
-    factory->inventory.add("copper_wire", 1);
+    factory->inventory.add(I("copper_wire"), 1);
     for (uint32_t tick = 0; tick < 60; ++tick) {
         building_sys->update_production(conveyor_sys.get());
     }
-    EXPECT_EQ(factory->inventory.get_count("circuit"), 1u);
+    EXPECT_EQ(factory->inventory.get_count(I("circuit")), 1u);
 
     // Scenario B: Full output buffer (output_slot_capacity = 20)
     factory->inventory.clear();
-    factory->inventory.add("circuit", 20); // Fill output buffer to capacity
-    factory->inventory.add("iron_plate", 10);
-    factory->inventory.add("copper_wire", 20);
+    factory->inventory.add(I("circuit"), 20); // Fill output buffer to capacity
+    factory->inventory.add(I("iron_plate"), 10);
+    factory->inventory.add(I("copper_wire"), 20);
 
     for (uint32_t tick = 0; tick < 100; ++tick) {
         building_sys->update_production(conveyor_sys.get());
     }
     // Blocked: cannot craft 21st circuit, inputs are untouched
-    EXPECT_EQ(factory->inventory.get_count("circuit"), 20u);
-    EXPECT_EQ(factory->inventory.get_count("iron_plate"), 10u);
-    EXPECT_EQ(factory->inventory.get_count("copper_wire"), 20u);
+    EXPECT_EQ(factory->inventory.get_count(I("circuit")), 20u);
+    EXPECT_EQ(factory->inventory.get_count(I("iron_plate")), 10u);
+    EXPECT_EQ(factory->inventory.get_count(I("copper_wire")), 20u);
     EXPECT_EQ(factory->craft_progress_ticks, 0u);
 
     // Unblock by removing 1 circuit (leaving 1 space in output buffer)
-    factory->inventory.remove("circuit", 1);
-    EXPECT_EQ(factory->inventory.get_free_space("circuit"), 1u);
+    factory->inventory.remove(I("circuit"), 1);
+    EXPECT_EQ(factory->inventory.get_free_space(I("circuit")), 1u);
 
     for (uint32_t tick = 0; tick < 60; ++tick) {
         building_sys->update_production(conveyor_sys.get());
     }
     // Craft completed and buffer refilled to 20
-    EXPECT_EQ(factory->inventory.get_count("circuit"), 20u);
-    EXPECT_EQ(factory->inventory.get_count("iron_plate"), 9u);
-    EXPECT_EQ(factory->inventory.get_count("copper_wire"), 18u);
+    EXPECT_EQ(factory->inventory.get_count(I("circuit")), 20u);
+    EXPECT_EQ(factory->inventory.get_count(I("iron_plate")), 9u);
+    EXPECT_EQ(factory->inventory.get_count(I("copper_wire")), 18u);
 }
 
 // 4. Full supply chain test:
@@ -250,7 +255,7 @@ TEST_F(ProductionTest, FullSupplyChainDrillToCore3000Ticks) {
     }
     Building* drill = create_active_building("drill", {10, 10}, 2, 2);
     drill->inventory.set_default_stack_limit(0);
-    drill->inventory.set_stack_limit("iron_ore", 10);
+    drill->inventory.set_stack_limit(I("iron_ore"), 10);
 
     // 2. Conveyor 1: from (12, 10) to (14, 10) pointing right (3 tiles)
     for (int32_t x = 12; x <= 14; ++x) {
@@ -259,7 +264,7 @@ TEST_F(ProductionTest, FullSupplyChainDrillToCore3000Ticks) {
 
     // 3. Factory at (15, 10), 2x2 running recipe_iron_plate (2 iron_ore -> 1 iron_plate in 30 ticks)
     Building* factory = create_active_building("resource_factory", {15, 10}, 2, 2);
-    ASSERT_TRUE(building_sys->set_recipe(factory, "recipe_iron_plate"));
+    ASSERT_TRUE(building_sys->set_recipe(factory, R("recipe_iron_plate")));
 
     // 4. Conveyor 2: from (17, 10) to (19, 10) pointing right (3 tiles)
     for (int32_t x = 17; x <= 19; ++x) {
@@ -269,19 +274,19 @@ TEST_F(ProductionTest, FullSupplyChainDrillToCore3000Ticks) {
     // 5. Core at (20, 10), 4x4
     Building* core = create_active_building("core", {20, 10}, 4, 4);
     core->inventory.set_default_stack_limit(1000);
-    core->inventory.set_stack_limit("iron_plate", 1000);
+    core->inventory.set_stack_limit(I("iron_plate"), 1000);
     core->inventory.clear(); // Start with empty core inventory for clean measurement
 
     std::vector<uint32_t> core_delivery_ticks;
 
     // Run for 3000 ticks (100.0 seconds at 30 Hz)
     for (uint32_t tick = 0; tick < 3000; ++tick) {
-        uint32_t count_before = core->inventory.get_count("iron_plate");
+        uint32_t count_before = core->inventory.get_count(I("iron_plate"));
 
         building_sys->update_production(conveyor_sys.get());
         conveyor_sys->tick();
 
-        uint32_t count_after = core->inventory.get_count("iron_plate");
+        uint32_t count_after = core->inventory.get_count(I("iron_plate"));
         if (count_after > count_before) {
             core_delivery_ticks.push_back(tick);
         }
@@ -297,7 +302,7 @@ TEST_F(ProductionTest, FullSupplyChainDrillToCore3000Ticks) {
     }
 
     // Rate in steady state: 1 plate every 30 ticks = 1.0 plate/sec = 60 plates/min
-    uint32_t total_plates = core->inventory.get_count("iron_plate");
+    uint32_t total_plates = core->inventory.get_count(I("iron_plate"));
 
     // Over 3000 ticks with 3-tile conveyor pipelines:
     // First delivery arrives at tick 173 (pipeline startup latency)

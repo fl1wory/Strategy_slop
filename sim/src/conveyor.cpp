@@ -1,7 +1,7 @@
 #include "sim/conveyor.hpp"
 
 #include <algorithm>
-#include <map>
+#include <tuple>
 
 namespace slop {
 
@@ -40,7 +40,7 @@ namespace {
 
 ConveyorSystem::ConveyorSystem(Map& map, BuildingSystem& buildings, const GameConfig& config)
     : map_(map), buildings_(buildings), config_(config) {
-    const BuildingConfig* b_cfg = config_.find_building("conveyor");
+    const BuildingConfig* b_cfg = config_.building(config_.first_building_of_kind(BuildingKind::conveyor));
     if (b_cfg != nullptr && b_cfg->specific_params.ticks_per_tile > 0) {
         ticks_per_tile_ = b_cfg->specific_params.ticks_per_tile;
     } else {
@@ -68,7 +68,7 @@ void ConveyorSystem::register_conveyor(Vec2i pos, Direction dir, uint32_t id) {
         .pos = pos,
         .direction = dir,
         .has_item = false,
-        .item_id = "",
+        .item = {},
         .progress_ticks = 0,
         .last_serviced_dir = Direction::none,
         .conveyor_id = assigned_id
@@ -98,13 +98,13 @@ bool ConveyorSystem::unregister_conveyor(Vec2i pos) {
     return true;
 }
 
-bool ConveyorSystem::inject_item(Vec2i pos, const std::string& item_id) {
+bool ConveyorSystem::inject_item(Vec2i pos, ItemId item) {
     ConveyorTile* c = get_conveyor(pos);
     if (c == nullptr || c->has_item) {
         return false;
     }
     c->has_item = true;
-    c->item_id = item_id;
+    c->item = item;
     c->progress_ticks = 0;
     return true;
 }
@@ -145,113 +145,116 @@ void ConveyorSystem::tick() {
     const size_t n = conveyors_.size();
     if (n == 0) return;
 
-    // 1. Identify which conveyors have an item ready to transfer out
-    std::vector<bool> is_ready(n, false);
-    std::vector<int32_t> target_conv(n, -1);
-    std::vector<Building*> target_bld(n, nullptr);
+    // Scratch buffers: assign() keeps capacity, so steady state performs no allocations.
+    is_ready_.assign(n, 0);
+    target_conv_.assign(n, -1);
+    target_bld_.assign(n, nullptr);
+    incoming_.assign(n, IncomingCandidates{});
+    selected_pred_.assign(n, -1);
+    will_move_.assign(n, 0);
+    color_.assign(n, 0);
+    next_states_.assign(n, NextState{});
+    bld_deliveries_.clear();
 
+    // 1. Identify which conveyors have an item ready to transfer out
     for (size_t i = 0; i < n; ++i) {
-        if (conveyors_[i].has_item && conveyors_[i].progress_ticks >= ticks_per_tile_ - 1) {
-            is_ready[i] = true;
-            Vec2i tpos = conveyors_[i].pos + direction_to_vec(conveyors_[i].direction);
+        const ConveyorTile& c = conveyors_[i];
+        if (c.has_item && c.progress_ticks >= ticks_per_tile_ - 1) {
+            is_ready_[i] = 1;
+            Vec2i tpos = c.pos + direction_to_vec(c.direction);
             if (map_.in_bounds(tpos)) {
                 int32_t c_idx = grid_[static_cast<size_t>(tpos.y) * map_.width() + static_cast<size_t>(tpos.x)];
                 if (c_idx >= 0) {
-                    target_conv[i] = c_idx;
+                    target_conv_[i] = c_idx;
                 } else {
                     Building* b = buildings_.get_building_at(tpos);
-                    if (b != nullptr && b->state == BuildingState::active && b->inventory.get_free_space(conveyors_[i].item_id) > 0) {
-                        target_bld[i] = b;
+                    if (b != nullptr && b->state == BuildingState::active && b->inventory.get_free_space(c.item) > 0) {
+                        target_bld_[i] = b;
+                        bld_deliveries_.push_back(i);
                     }
                 }
             }
         }
     }
 
-    // 2. Group incoming candidates for each target conveyor
-    std::vector<std::vector<size_t>> incoming_candidates(n);
+    // 2. Group incoming candidates for each target conveyor (ascending i)
     for (size_t i = 0; i < n; ++i) {
-        if (target_conv[i] >= 0) {
-            incoming_candidates[static_cast<size_t>(target_conv[i])].push_back(i);
+        if (target_conv_[i] >= 0) {
+            IncomingCandidates& in = incoming_[static_cast<size_t>(target_conv_[i])];
+            if (in.count < in.idx.size()) {
+                in.idx[in.count++] = static_cast<int32_t>(i);
+            }
         }
     }
 
     // 3. Select winning predecessor for each target conveyor via Round-Robin / tie-break
-    std::vector<int32_t> selected_pred(n, -1);
     for (size_t j = 0; j < n; ++j) {
-        const auto& cands = incoming_candidates[j];
-        if (cands.empty()) continue;
-        if (cands.size() == 1) {
-            selected_pred[j] = static_cast<int32_t>(cands[0]);
+        const IncomingCandidates& in = incoming_[j];
+        if (in.count == 0) continue;
+        if (in.count == 1) {
+            selected_pred_[j] = in.idx[0];
+            continue;
+        }
+
+        // Multi-candidate merge arbitration
+        const ConveyorTile& target_c = conveyors_[j];
+        uint8_t last_idx = dir_to_clockwise_index(target_c.last_serviced_dir);
+
+        if (last_idx == 255) {
+            // Initial tie-break: pick lowest conveyor_id
+            int32_t best = in.idx[0];
+            for (uint8_t k = 1; k < in.count; ++k) {
+                if (conveyors_[static_cast<size_t>(in.idx[k])].conveyor_id <
+                    conveyors_[static_cast<size_t>(best)].conveyor_id) {
+                    best = in.idx[k];
+                }
+            }
+            selected_pred_[j] = best;
         } else {
-            // Multi-candidate merge arbitration
-            const auto& target_c = conveyors_[j];
-            uint8_t last_idx = dir_to_clockwise_index(target_c.last_serviced_dir);
-
-            if (last_idx == 255) {
-                // Initial tie-break: pick lowest conveyor_id
-                size_t best_cand = cands[0];
-                for (size_t k = 1; k < cands.size(); ++k) {
-                    if (conveyors_[cands[k]].conveyor_id < conveyors_[best_cand].conveyor_id) {
-                        best_cand = cands[k];
+            // Search clockwise starting after last_serviced_dir
+            int32_t chosen = -1;
+            for (uint8_t step = 1; step <= 4 && chosen < 0; ++step) {
+                Direction want_dir = clockwise_index_to_dir(static_cast<uint8_t>((last_idx + step) % 4));
+                for (uint8_t k = 0; k < in.count; ++k) {
+                    size_t cand = static_cast<size_t>(in.idx[k]);
+                    if (get_incoming_relative_dir(conveyors_[cand].pos, target_c.pos) == want_dir) {
+                        chosen = in.idx[k];
+                        break;
                     }
                 }
-                selected_pred[j] = static_cast<int32_t>(best_cand);
-            } else {
-                // Search clockwise starting after last_serviced_dir
-                int32_t chosen = -1;
-                for (uint8_t step = 1; step <= 4; ++step) {
-                    Direction want_dir = clockwise_index_to_dir((last_idx + step) % 4);
-                    for (size_t cand_idx : cands) {
-                        Direction rel_dir = get_incoming_relative_dir(conveyors_[cand_idx].pos, target_c.pos);
-                        if (rel_dir == want_dir) {
-                            chosen = static_cast<int32_t>(cand_idx);
-                            break;
-                        }
-                    }
-                    if (chosen >= 0) break;
-                }
-                if (chosen < 0) {
-                    chosen = static_cast<int32_t>(cands[0]);
-                }
-                selected_pred[j] = chosen;
             }
+            selected_pred_[j] = (chosen >= 0) ? chosen : in.idx[0];
         }
     }
 
-    // 4. Determine which conveyors can move (will_move[i] = true)
-    std::vector<bool> will_move(n, false);
+    // 4. Determine which conveyors can move (will_move_[i] = 1)
 
-    // 4.1 Buildings acceptance
-    std::map<std::pair<uint32_t, std::string>, uint32_t> reserved_bld_space;
-    // Group candidates targeting buildings by building handle index
-    std::map<uint32_t, std::vector<size_t>> bld_cands;
-    for (size_t i = 0; i < n; ++i) {
-        if (target_bld[i] != nullptr) {
-            bld_cands[target_bld[i]->handle.index].push_back(i);
+    // 4.1 Buildings acceptance: per building, in ascending conveyor_id order,
+    //     reserve free space item by item.
+    std::sort(bld_deliveries_.begin(), bld_deliveries_.end(), [&](size_t a, size_t b) {
+        return std::tuple(target_bld_[a]->handle.index, conveyors_[a].conveyor_id, a) <
+               std::tuple(target_bld_[b]->handle.index, conveyors_[b].conveyor_id, b);
+    });
+    std::array<uint32_t, kMaxItemTypes> reserved{};
+    const Building* group_bld = nullptr;
+    for (size_t c_idx : bld_deliveries_) {
+        Building* bld = target_bld_[c_idx];
+        if (bld != group_bld) {
+            reserved.fill(0);
+            group_bld = bld;
         }
-    }
-    for (auto& [bld_idx, cands] : bld_cands) {
-        // Deterministic order by conveyor_id
-        std::sort(cands.begin(), cands.end(), [&](size_t a, size_t b) {
-            return conveyors_[a].conveyor_id < conveyors_[b].conveyor_id;
-        });
-        Building* bld = target_bld[cands[0]];
-        for (size_t c_idx : cands) {
-            const std::string& item = conveyors_[c_idx].item_id;
-            uint32_t free_sp = bld->inventory.get_free_space(item);
-            uint32_t reserved = reserved_bld_space[{bld_idx, item}];
-            if (reserved < free_sp) {
-                will_move[c_idx] = true;
-                reserved_bld_space[{bld_idx, item}]++;
-            }
+        ItemId item = conveyors_[c_idx].item;
+        if (item.index() >= kMaxItemTypes) continue;
+        if (reserved[item.index()] < bld->inventory.get_free_space(item)) {
+            will_move_[c_idx] = 1;
+            ++reserved[item.index()];
         }
     }
 
     // 4.2 Empty conveyors accept their selected predecessor
     for (size_t j = 0; j < n; ++j) {
-        if (!conveyors_[j].has_item && selected_pred[j] >= 0) {
-            will_move[static_cast<size_t>(selected_pred[j])] = true;
+        if (!conveyors_[j].has_item && selected_pred_[j] >= 0) {
+            will_move_[static_cast<size_t>(selected_pred_[j])] = 1;
         }
     }
 
@@ -260,10 +263,10 @@ void ConveyorSystem::tick() {
     while (changed) {
         changed = false;
         for (size_t j = 0; j < n; ++j) {
-            if (will_move[j] && selected_pred[j] >= 0) {
-                size_t p = static_cast<size_t>(selected_pred[j]);
-                if (!will_move[p]) {
-                    will_move[p] = true;
+            if (will_move_[j] && selected_pred_[j] >= 0) {
+                size_t p = static_cast<size_t>(selected_pred_[j]);
+                if (!will_move_[p]) {
+                    will_move_[p] = 1;
                     changed = true;
                 }
             }
@@ -271,88 +274,78 @@ void ConveyorSystem::tick() {
     }
 
     // 4.4 Closed cycles detection (e.g. rotating carousel loop)
-    std::vector<uint8_t> color(n, 0); // 0=unvisited, 1=visiting, 2=visited
     for (size_t i = 0; i < n; ++i) {
-        if (color[i] != 0 || will_move[i]) continue;
+        if (color_[i] != 0 || will_move_[i]) continue;
         size_t curr = i;
-        std::vector<size_t> path;
+        path_.clear();
         while (true) {
-            if (target_conv[curr] < 0 || !is_ready[curr]) break;
-            size_t next = static_cast<size_t>(target_conv[curr]);
-            if (selected_pred[next] != static_cast<int32_t>(curr)) break;
-            if (!is_ready[next]) break;
+            if (target_conv_[curr] < 0 || !is_ready_[curr]) break;
+            size_t next = static_cast<size_t>(target_conv_[curr]);
+            if (selected_pred_[next] != static_cast<int32_t>(curr)) break;
+            if (!is_ready_[next]) break;
 
-            color[curr] = 1;
-            path.push_back(curr);
+            color_[curr] = 1;
+            path_.push_back(curr);
 
-            if (color[next] == 1) {
+            if (color_[next] == 1) {
                 // Cycle detected! All members can advance
-                auto it = std::find(path.begin(), path.end(), next);
-                for (; it != path.end(); ++it) {
-                    will_move[*it] = true;
+                auto it = std::find(path_.begin(), path_.end(), next);
+                for (; it != path_.end(); ++it) {
+                    will_move_[*it] = 1;
                 }
                 break;
-            } else if (color[next] == 2) {
+            } else if (color_[next] == 2) {
                 break;
             }
             curr = next;
         }
-        for (size_t p : path) {
-            color[p] = 2;
+        for (size_t p : path_) {
+            color_[p] = 2;
         }
     }
 
     // 5. Execute state transitions simultaneously (double-buffered)
     // 5.1 Deliver to buildings
     for (size_t i = 0; i < n; ++i) {
-        if (will_move[i] && target_bld[i] != nullptr) {
-            target_bld[i]->inventory.add(conveyors_[i].item_id, 1);
+        if (will_move_[i] && target_bld_[i] != nullptr) {
+            target_bld_[i]->inventory.add(conveyors_[i].item, 1);
         }
     }
 
     // 5.2 Compute new conveyor states
-    struct NextState {
-        bool has_item{false};
-        std::string item_id;
-        uint32_t progress_ticks{0};
-        Direction last_serviced_dir{Direction::none};
-    };
-
-    std::vector<NextState> next_states(n);
     for (size_t j = 0; j < n; ++j) {
-        int32_t in_pred = selected_pred[j];
-        if (in_pred >= 0 && will_move[static_cast<size_t>(in_pred)]) {
+        NextState& ns = next_states_[j];
+        int32_t in_pred = selected_pred_[j];
+        if (in_pred >= 0 && will_move_[static_cast<size_t>(in_pred)]) {
             // An item enters j from in_pred
             size_t p = static_cast<size_t>(in_pred);
-            next_states[j].has_item = true;
-            next_states[j].item_id = conveyors_[p].item_id;
-            next_states[j].progress_ticks = 0;
-            next_states[j].last_serviced_dir = get_incoming_relative_dir(conveyors_[p].pos, conveyors_[j].pos);
-        } else if (conveyors_[j].has_item && !will_move[j]) {
+            ns.has_item = true;
+            ns.item = conveyors_[p].item;
+            ns.progress_ticks = 0;
+            ns.last_serviced_dir = get_incoming_relative_dir(conveyors_[p].pos, conveyors_[j].pos);
+        } else if (conveyors_[j].has_item && !will_move_[j]) {
             // Existing item remains on j
-            next_states[j].has_item = true;
-            next_states[j].item_id = conveyors_[j].item_id;
-            if (conveyors_[j].progress_ticks < ticks_per_tile_ - 1) {
-                next_states[j].progress_ticks = conveyors_[j].progress_ticks + 1;
-            } else {
-                next_states[j].progress_ticks = ticks_per_tile_ - 1; // Backpressure wait
-            }
-            next_states[j].last_serviced_dir = conveyors_[j].last_serviced_dir;
+            ns.has_item = true;
+            ns.item = conveyors_[j].item;
+            ns.progress_ticks = (conveyors_[j].progress_ticks < ticks_per_tile_ - 1)
+                ? conveyors_[j].progress_ticks + 1
+                : ticks_per_tile_ - 1; // Backpressure wait
+            ns.last_serviced_dir = conveyors_[j].last_serviced_dir;
         } else {
             // Either j was empty, or its item moved out and no new item arrived
-            next_states[j].has_item = false;
-            next_states[j].item_id.clear();
-            next_states[j].progress_ticks = 0;
-            next_states[j].last_serviced_dir = conveyors_[j].last_serviced_dir;
+            ns.has_item = false;
+            ns.item = ItemId::invalid();
+            ns.progress_ticks = 0;
+            ns.last_serviced_dir = conveyors_[j].last_serviced_dir;
         }
     }
 
-    // Commit next_state
+    // Commit next state
     for (size_t i = 0; i < n; ++i) {
-        conveyors_[i].has_item = next_states[i].has_item;
-        conveyors_[i].item_id = next_states[i].item_id;
-        conveyors_[i].progress_ticks = next_states[i].progress_ticks;
-        conveyors_[i].last_serviced_dir = next_states[i].last_serviced_dir;
+        conveyors_[i].has_item = next_states_[i].has_item;
+        conveyors_[i].item = next_states_[i].item;
+        conveyors_[i].progress_ticks = next_states_[i].progress_ticks;
+        conveyors_[i].last_serviced_dir = next_states_[i].last_serviced_dir;
     }
 }
 

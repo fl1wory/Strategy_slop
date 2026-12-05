@@ -3,6 +3,8 @@ add_library(sim STATIC
     src/map.cpp
     src/building.cpp
     src/conveyor.cpp
+    src/flow_field.cpp
+    src/unit.cpp
     src/simulation.cpp
 )
 

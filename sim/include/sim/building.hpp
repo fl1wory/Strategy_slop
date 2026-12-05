@@ -6,7 +6,7 @@
 #include "sim/config.hpp"
 #include "sim/map.hpp"
 
-#include <string>
+#include <vector>
 #include <cstdint>
 
 namespace slop {
@@ -39,10 +39,24 @@ enum class DemolishResult : uint8_t {
     err_cannot_demolish_core
 };
 
+/// Result codes for the produce_unit command.
+enum class ProduceResult : uint8_t {
+    success = 0,
+    err_out_of_bounds,
+    err_no_building_at_tile,
+    err_not_owner,
+    err_not_unit_factory,
+    err_not_active,
+    err_queue_full,
+    err_invalid_unit_type,
+    err_insufficient_resources
+};
+
 /// A single building instance in the world.
 struct Building {
     Handle handle{};
-    std::string config_id;
+    BuildingTypeId type{};
+    BuildingKind kind{BuildingKind::generic};
     uint8_t owner_player_id{0}; // 1 or 2
     Vec2i top_left{0, 0};
     uint32_t width{1};
@@ -57,10 +71,16 @@ struct Building {
     Inventory inventory; // Core storage, buffers, or internal payload
 
     // Production & logistics fields
-    std::string active_recipe_id;
+    RecipeId active_recipe{};
     uint32_t craft_progress_ticks{0};
     uint32_t mine_progress[4]{0, 0, 0, 0};
     uint32_t last_export_port_idx{0};
+
+    // Unit factory: one queued unit (spawn_queue_capacity = 1). Assembly is complete when
+    // unit_progress_ticks reaches the unit's build_time_ticks; the unit then waits in the
+    // factory (blocked) until UnitSystem spawns it.
+    UnitTypeId queued_unit{};
+    uint32_t unit_progress_ticks{0};
 };
 
 class ConveyorSystem;
@@ -76,14 +96,21 @@ public:
     /// Executes player command to place a building.
     /// Returns BuildResult::success or a specific error code.
     /// Does NOT mutate game state if any validation check fails.
-    BuildResult build(uint8_t player_id, const std::string& building_type, Vec2i pos, Direction direction = Direction::none, Handle* out_handle = nullptr);
-    BuildResult build(uint8_t player_id, const std::string& building_type, Vec2i pos, Handle* out_handle) {
+    BuildResult build(uint8_t player_id, BuildingTypeId building_type, Vec2i pos, Direction direction = Direction::none, Handle* out_handle = nullptr);
+    BuildResult build(uint8_t player_id, BuildingTypeId building_type, Vec2i pos, Handle* out_handle) {
         return build(player_id, building_type, pos, Direction::none, out_handle);
     }
 
     /// Sets active recipe for a resource_factory and sets input/output buffer limits.
-    bool set_recipe(Handle handle, const std::string& recipe_id);
-    bool set_recipe(Building* bld, const std::string& recipe_id);
+    bool set_recipe(Handle handle, RecipeId recipe);
+    bool set_recipe(Building* bld, RecipeId recipe);
+
+    /// Orders a unit at the unit_factory occupying `pos`. The unit cost is paid from the
+    /// player's core immediately (docs/08 §2.4); assembly then runs in update_production().
+    ProduceResult order_unit(uint8_t player_id, Vec2i pos, UnitTypeId unit_type);
+
+    /// True if the factory has a fully assembled unit waiting to be spawned.
+    [[nodiscard]] bool unit_ready(const Building& b) const noexcept;
 
     /// Executes player command to demolish a friendly building.
     /// Refunds 50% of the build cost to the player's core and frees occupied tiles.
@@ -110,21 +137,41 @@ public:
 
     [[nodiscard]] uint32_t count_player_buildings(uint8_t player_id) const noexcept;
 
+    /// Counts the player's active buildings of the given kind.
+    [[nodiscard]] uint32_t count_active(uint8_t player_id, BuildingKind kind) const noexcept;
+
+    /// Incremented whenever building footprints are added or removed
+    /// (used to invalidate navigation data).
+    [[nodiscard]] uint32_t topology_version() const noexcept { return topology_version_; }
+
     [[nodiscard]] const Pool<Building>& pool() const noexcept { return buildings_; }
     [[nodiscard]] Pool<Building>& pool() noexcept { return buildings_; }
 
     static const char* to_string(BuildResult res) noexcept;
     static const char* to_string(DemolishResult res) noexcept;
+    static const char* to_string(ProduceResult res) noexcept;
 
 private:
     void tick_drill(Building& b, ConveyorSystem* conveyors);
     void tick_factory(Building& b, ConveyorSystem* conveyors);
-    bool try_export_item(Building& b, const std::string& item_id, ConveyorSystem* conveyors);
+    void tick_unit_factory(Building& b);
+    bool try_export_item(Building& b, ItemId item, ConveyorSystem* conveyors);
+
+    /// Output target of a building edge, collected by try_export_item().
+    struct ExportPort {
+        bool is_conveyor{false};
+        Vec2i pos{0, 0};
+        Handle bld_handle{};
+    };
 
     Map& map_;
     const GameConfig& config_;
     Pool<Building> buildings_;
     Handle player_cores_[3]{}; // Index 1 = Player 1, Index 2 = Player 2
+    uint32_t topology_version_{0};
+
+    // Reused scratch buffers (no per-tick allocations once warmed up)
+    std::vector<ExportPort> scratch_ports_;
 };
 
 } // namespace slop

@@ -11,6 +11,7 @@ add_executable(unit_tests
     test_conveyor.cpp
     test_production.cpp
     test_simulation.cpp
+    test_units.cpp
 )
 
 target_compile_definitions(unit_tests PRIVATE

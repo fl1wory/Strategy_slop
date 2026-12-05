@@ -17,7 +17,12 @@
       "specific_params": {
         "is_core": true,
         "storage_capacity_per_item": 1000,
-        "base_unit_cap": 10
+        "base_unit_cap": 10,
+        "starting_resources": [
+          { "item": "iron_plate", "count": 100 },
+          { "item": "copper_wire", "count": 50 },
+          { "item": "ammo_pack", "count": 20 }
+        ]
       }
     },
     {

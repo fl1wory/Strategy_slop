@@ -8,6 +8,7 @@ namespace slop {
 BuildingSystem::BuildingSystem(Map& map, const GameConfig& config)
     : map_(map), config_(config) {
     buildings_.reserve(1024);
+    scratch_ports_.reserve(64);
 }
 
 void BuildingSystem::init_cores() {
@@ -16,58 +17,61 @@ void BuildingSystem::init_cores() {
     player_cores_[1] = Handle{};
     player_cores_[2] = Handle{};
 
-    const BuildingConfig* core_cfg = config_.find_building("core");
+    const BuildingTypeId core_type = config_.first_building_of_kind(BuildingKind::core);
+    const BuildingConfig* core_cfg = config_.building(core_type);
     uint32_t max_hp = (core_cfg != nullptr) ? core_cfg->max_health : 10000u;
     uint32_t storage_lim = (core_cfg != nullptr)
         ? core_cfg->specific_params.storage_capacity_per_item
         : 1000u;
+    uint32_t core_size = config_.map_gen.cores.core_size_tiles;
 
     auto setup_core = [&](uint8_t p_id, Vec2i pos) {
         Handle h = buildings_.emplace();
         Building* b = buildings_.get(h);
         b->handle = h;
-        b->config_id = "core";
+        b->type = core_type;
+        b->kind = BuildingKind::core;
         b->owner_player_id = p_id;
         b->top_left = pos;
-        b->width = 4;
-        b->height = 4;
+        b->width = core_size;
+        b->height = core_size;
         b->max_health = max_hp;
         b->current_health = max_hp;
         b->state = BuildingState::active;
         b->build_progress_ticks = 0;
         b->build_time_ticks = 0;
 
-        // Configure storage limits (accepts all known items up to storage_lim)
+        // Core accepts every item up to storage_lim
         b->inventory.set_default_stack_limit(storage_lim);
-        for (const auto& item_def : config_.items) {
-            b->inventory.set_stack_limit(item_def.id, storage_lim);
-        }
 
-        // Initial resources from docs/06
-        b->inventory.add("iron_plate", 100);
-        b->inventory.add("copper_wire", 50);
-        b->inventory.add("ammo_pack", 20);
+        // Initial resources (docs/06 §1.3, data/buildings.json core.starting_resources)
+        if (core_cfg != nullptr) {
+            for (const auto& res : core_cfg->specific_params.starting_resources) {
+                b->inventory.add(res.item, res.count);
+            }
+        }
 
         // Mark map occupancy
         uint32_t bid = h.index + 1u;
-        for (int32_t dy = 0; dy < 4; ++dy) {
-            for (int32_t dx = 0; dx < 4; ++dx) {
+        for (int32_t dy = 0; dy < static_cast<int32_t>(core_size); ++dy) {
+            for (int32_t dx = 0; dx < static_cast<int32_t>(core_size); ++dx) {
                 map_.at(pos.x + dx, pos.y + dy).building_id = bid;
             }
         }
         player_cores_[p_id] = h;
+        ++topology_version_;
     };
 
     setup_core(1, config_.map_gen.cores.player_1_top_left);
     setup_core(2, config_.map_gen.cores.player_2_top_left);
 }
 
-BuildResult BuildingSystem::build(uint8_t player_id, const std::string& building_type, Vec2i pos, Direction direction, Handle* out_handle) {
+BuildResult BuildingSystem::build(uint8_t player_id, BuildingTypeId building_type, Vec2i pos, Direction direction, Handle* out_handle) {
     if (player_id != 1 && player_id != 2) {
         return BuildResult::err_invalid_building_type;
     }
 
-    const BuildingConfig* b_cfg = config_.find_building(building_type);
+    const BuildingConfig* b_cfg = config_.building(building_type);
     if (b_cfg == nullptr) {
         return BuildResult::err_invalid_building_type;
     }
@@ -122,21 +126,22 @@ BuildResult BuildingSystem::build(uint8_t player_id, const std::string& building
     }
 
     for (const auto& cost_item : b_cfg->cost) {
-        if (core->inventory.get_count(cost_item.item_id) < cost_item.count) {
+        if (core->inventory.get_count(cost_item.item) < cost_item.count) {
             return BuildResult::err_insufficient_resources;
         }
     }
 
     // Deduct cost
     for (const auto& cost_item : b_cfg->cost) {
-        core->inventory.remove(cost_item.item_id, cost_item.count);
+        core->inventory.remove(cost_item.item, cost_item.count);
     }
 
     // Instantiate in pool
     Handle handle = buildings_.emplace();
     Building* b = buildings_.get(handle);
     b->handle = handle;
-    b->config_id = building_type;
+    b->type = building_type;
+    b->kind = b_cfg->kind;
     b->owner_player_id = player_id;
     b->top_left = pos;
     b->width = w;
@@ -148,13 +153,13 @@ BuildResult BuildingSystem::build(uint8_t player_id, const std::string& building
     b->build_progress_ticks = 0;
     b->state = (b_cfg->build_time_ticks == 0) ? BuildingState::active : BuildingState::under_construction;
 
-    if (building_type == "drill") {
+    if (b->kind == BuildingKind::drill) {
         uint32_t cap = (b_cfg->specific_params.output_buffer_capacity > 0)
             ? b_cfg->specific_params.output_buffer_capacity : 10u;
         b->inventory.set_default_stack_limit(0);
-        b->inventory.set_stack_limit("iron_ore", cap);
-        b->inventory.set_stack_limit("copper_ore", cap);
-    } else if (building_type == "resource_factory") {
+        b->inventory.set_stack_limit(config_.ore_item_iron, cap);
+        b->inventory.set_stack_limit(config_.ore_item_copper, cap);
+    } else if (b->kind == BuildingKind::resource_factory) {
         b->inventory.set_default_stack_limit(0);
     }
 
@@ -165,6 +170,8 @@ BuildResult BuildingSystem::build(uint8_t player_id, const std::string& building
             map_.at(pos.x + static_cast<int32_t>(dx), pos.y + static_cast<int32_t>(dy)).building_id = bid;
         }
     }
+
+    ++topology_version_;
 
     if (out_handle != nullptr) {
         *out_handle = handle;
@@ -189,7 +196,7 @@ DemolishResult BuildingSystem::demolish(uint8_t player_id, Vec2i pos) {
         return DemolishResult::err_no_building_at_tile;
     }
 
-    if (b->config_id == "core") {
+    if (b->kind == BuildingKind::core) {
         return DemolishResult::err_cannot_demolish_core;
     }
 
@@ -198,13 +205,13 @@ DemolishResult BuildingSystem::demolish(uint8_t player_id, Vec2i pos) {
     }
 
     // 50% refund to core
-    const BuildingConfig* b_cfg = config_.find_building(b->config_id);
+    const BuildingConfig* b_cfg = config_.building(b->type);
     Building* core = get_core(player_id);
     if (core != nullptr && b_cfg != nullptr) {
         for (const auto& cost_item : b_cfg->cost) {
             uint32_t refund = cost_item.count / 2u;
             if (refund > 0) {
-                core->inventory.add(cost_item.item_id, refund);
+                core->inventory.add(cost_item.item, refund);
             }
         }
     }
@@ -234,6 +241,7 @@ bool BuildingSystem::destroy_building(Handle handle) {
     b->inventory.clear();
 
     buildings_.remove(handle);
+    ++topology_version_;
     return true;
 }
 
@@ -249,38 +257,43 @@ void BuildingSystem::update_construction(uint32_t delta_ticks) {
     });
 }
 
-bool BuildingSystem::set_recipe(Handle handle, const std::string& recipe_id) {
+bool BuildingSystem::set_recipe(Handle handle, RecipeId recipe_id) {
     Building* b = get_building(handle);
     return set_recipe(b, recipe_id);
 }
 
-bool BuildingSystem::set_recipe(Building* b, const std::string& recipe_id) {
+bool BuildingSystem::set_recipe(Building* b, RecipeId recipe_id) {
     if (b == nullptr) {
         return false;
     }
-    if (b->config_id != "resource_factory") {
+    if (b->kind != BuildingKind::resource_factory) {
         return false;
     }
 
-    const RecipeConfig* recipe = config_.find_recipe(recipe_id);
-    if (recipe == nullptr || recipe->building_id != "resource_factory") {
+    const RecipeConfig* recipe = config_.recipe(recipe_id);
+    if (recipe == nullptr) {
+        return false;
+    }
+    const BuildingConfig* recipe_bld = config_.building(recipe->building);
+    if (recipe_bld == nullptr || recipe_bld->kind != BuildingKind::resource_factory) {
         return false;
     }
 
-    const BuildingConfig* b_cfg = config_.find_building("resource_factory");
+    const BuildingConfig* b_cfg = config_.building(b->type);
     uint32_t in_cap = (b_cfg != nullptr && b_cfg->specific_params.input_slot_capacity > 0)
         ? b_cfg->specific_params.input_slot_capacity : 20u;
     uint32_t out_cap = (b_cfg != nullptr && b_cfg->specific_params.output_slot_capacity > 0)
         ? b_cfg->specific_params.output_slot_capacity : 20u;
 
-    b->active_recipe_id = recipe_id;
+    b->active_recipe = recipe_id;
     b->craft_progress_ticks = 0;
 
     b->inventory.set_default_stack_limit(0);
+    b->inventory.reset_stack_limits();
     for (const auto& in : recipe->inputs) {
-        b->inventory.set_stack_limit(in.item_id, in_cap);
+        b->inventory.set_stack_limit(in.item, in_cap);
     }
-    b->inventory.set_stack_limit(recipe->output.item_id, out_cap);
+    b->inventory.set_stack_limit(recipe->output.item, out_cap);
 
     return true;
 }
@@ -288,16 +301,17 @@ bool BuildingSystem::set_recipe(Building* b, const std::string& recipe_id) {
 void BuildingSystem::update_production(ConveyorSystem* conveyors) {
     buildings_.for_each([&](Handle, Building& b) {
         if (b.state != BuildingState::active) return;
-        if (b.config_id == "drill") {
-            tick_drill(b, conveyors);
-        } else if (b.config_id == "resource_factory") {
-            tick_factory(b, conveyors);
+        switch (b.kind) {
+            case BuildingKind::drill:            tick_drill(b, conveyors); break;
+            case BuildingKind::resource_factory: tick_factory(b, conveyors); break;
+            case BuildingKind::unit_factory:     tick_unit_factory(b); break;
+            default: break;
         }
     });
 }
 
 void BuildingSystem::tick_drill(Building& b, ConveyorSystem* conveyors) {
-    const BuildingConfig* d_cfg = config_.find_building("drill");
+    const BuildingConfig* d_cfg = config_.building(b.type);
     uint32_t mine_interval = (d_cfg != nullptr && d_cfg->specific_params.mine_interval_ticks > 0)
         ? d_cfg->specific_params.mine_interval_ticks : 45u;
 
@@ -307,13 +321,8 @@ void BuildingSystem::tick_drill(Building& b, ConveyorSystem* conveyors) {
         Vec2i pos = b.top_left + offsets[k];
         if (!map_.in_bounds(pos)) continue;
 
-        TileType t = map_.at(pos).type;
-        std::string ore_id;
-        if (t == TileType::ore_iron) {
-            ore_id = "iron_ore";
-        } else if (t == TileType::ore_copper) {
-            ore_id = "copper_ore";
-        } else {
+        ItemId ore_id = config_.ore_item_for(map_.at(pos).type);
+        if (!ore_id.is_valid()) {
             continue; // Not an ore tile
         }
 
@@ -329,56 +338,109 @@ void BuildingSystem::tick_drill(Building& b, ConveyorSystem* conveyors) {
     }
 
     // 2. Export produced ore
-    std::string export_item;
-    if (b.inventory.get_count("iron_ore") > 0) {
-        export_item = "iron_ore";
-    } else if (b.inventory.get_count("copper_ore") > 0) {
-        export_item = "copper_ore";
+    ItemId export_item{};
+    if (b.inventory.get_count(config_.ore_item_iron) > 0) {
+        export_item = config_.ore_item_iron;
+    } else if (b.inventory.get_count(config_.ore_item_copper) > 0) {
+        export_item = config_.ore_item_copper;
     }
 
-    if (!export_item.empty()) {
+    if (export_item.is_valid()) {
         try_export_item(b, export_item, conveyors);
     }
 }
 
 void BuildingSystem::tick_factory(Building& b, ConveyorSystem* conveyors) {
-    if (b.active_recipe_id.empty()) return;
-
-    const RecipeConfig* recipe = config_.find_recipe(b.active_recipe_id);
+    const RecipeConfig* recipe = config_.recipe(b.active_recipe);
     if (recipe == nullptr) return;
 
     // 1. Advance or start crafting
     if (b.craft_progress_ticks > 0) {
         b.craft_progress_ticks++;
         if (b.craft_progress_ticks >= recipe->craft_time_ticks) {
-            b.inventory.add(recipe->output.item_id, recipe->output.count);
+            b.inventory.add(recipe->output.item, recipe->output.count);
             b.craft_progress_ticks = 0;
         }
     } else {
         bool inputs_ok = true;
         for (const auto& in : recipe->inputs) {
-            if (b.inventory.get_count(in.item_id) < in.count) {
+            if (b.inventory.get_count(in.item) < in.count) {
                 inputs_ok = false;
                 break;
             }
         }
-        bool output_ok = (b.inventory.get_free_space(recipe->output.item_id) >= recipe->output.count);
+        bool output_ok = (b.inventory.get_free_space(recipe->output.item) >= recipe->output.count);
 
         if (inputs_ok && output_ok) {
             for (const auto& in : recipe->inputs) {
-                b.inventory.remove(in.item_id, in.count);
+                b.inventory.remove(in.item, in.count);
             }
             b.craft_progress_ticks = 1;
         }
     }
 
     // 2. Export finished product
-    if (b.inventory.get_count(recipe->output.item_id) > 0) {
-        try_export_item(b, recipe->output.item_id, conveyors);
+    if (b.inventory.get_count(recipe->output.item) > 0) {
+        try_export_item(b, recipe->output.item, conveyors);
     }
 }
 
-bool BuildingSystem::try_export_item(Building& b, const std::string& item_id, ConveyorSystem* conveyors) {
+ProduceResult BuildingSystem::order_unit(uint8_t player_id, Vec2i pos, UnitTypeId unit_type) {
+    if (!map_.in_bounds(pos)) {
+        return ProduceResult::err_out_of_bounds;
+    }
+    Building* b = get_building_at(pos);
+    if (b == nullptr) {
+        return ProduceResult::err_no_building_at_tile;
+    }
+    if (b->owner_player_id != player_id) {
+        return ProduceResult::err_not_owner;
+    }
+    if (b->kind != BuildingKind::unit_factory) {
+        return ProduceResult::err_not_unit_factory;
+    }
+    if (b->state != BuildingState::active) {
+        return ProduceResult::err_not_active;
+    }
+    if (b->queued_unit.is_valid()) {
+        return ProduceResult::err_queue_full;
+    }
+    const UnitConfig* u_cfg = config_.unit(unit_type);
+    if (u_cfg == nullptr) {
+        return ProduceResult::err_invalid_unit_type;
+    }
+    Building* core = get_core(player_id);
+    if (core == nullptr) {
+        return ProduceResult::err_insufficient_resources;
+    }
+    for (const auto& c : u_cfg->cost) {
+        if (core->inventory.get_count(c.item) < c.count) {
+            return ProduceResult::err_insufficient_resources;
+        }
+    }
+    for (const auto& c : u_cfg->cost) {
+        core->inventory.remove(c.item, c.count);
+    }
+    b->queued_unit = unit_type;
+    b->unit_progress_ticks = 0;
+    return ProduceResult::success;
+}
+
+bool BuildingSystem::unit_ready(const Building& b) const noexcept {
+    const UnitConfig* u_cfg = config_.unit(b.queued_unit);
+    return u_cfg != nullptr && b.unit_progress_ticks >= u_cfg->build_time_ticks;
+}
+
+void BuildingSystem::tick_unit_factory(Building& b) {
+    const UnitConfig* u_cfg = config_.unit(b.queued_unit);
+    if (u_cfg == nullptr) return;
+    if (b.unit_progress_ticks < u_cfg->build_time_ticks) {
+        ++b.unit_progress_ticks;
+    }
+    // When complete, the factory holds the unit (blocked) until UnitSystem spawns it.
+}
+
+bool BuildingSystem::try_export_item(Building& b, ItemId item_id, ConveyorSystem* conveyors) {
     if (b.inventory.get_count(item_id) == 0) return false;
 
     int32_t x = b.top_left.x;
@@ -386,14 +448,8 @@ bool BuildingSystem::try_export_item(Building& b, const std::string& item_id, Co
     int32_t w = static_cast<int32_t>(b.width);
     int32_t h = static_cast<int32_t>(b.height);
 
-    struct ExportPort {
-        bool is_conveyor{false};
-        Vec2i pos{0, 0};
-        Handle bld_handle{};
-    };
-
-    std::vector<ExportPort> ports;
-    std::vector<uint32_t> seen_blds;
+    std::vector<ExportPort>& ports = scratch_ports_;
+    ports.clear();
 
     auto check_tile = [&](Vec2i p) {
         if (!map_.in_bounds(p)) return;
@@ -410,9 +466,10 @@ bool BuildingSystem::try_export_item(Building& b, const std::string& item_id, Co
 
         Building* adj = get_building_at(p);
         if (adj != nullptr && adj->handle != b.handle && adj->state == BuildingState::active) {
-            uint32_t b_idx = adj->handle.index;
-            if (std::find(seen_blds.begin(), seen_blds.end(), b_idx) == seen_blds.end()) {
-                seen_blds.push_back(b_idx);
+            bool seen = std::any_of(ports.begin(), ports.end(), [&](const ExportPort& p) {
+                return !p.is_conveyor && p.bld_handle == adj->handle;
+            });
+            if (!seen) {
                 ports.push_back(ExportPort{.is_conveyor = false, .pos = p, .bld_handle = adj->handle});
             }
         }
@@ -531,6 +588,31 @@ const char* BuildingSystem::to_string(BuildResult res) noexcept {
         case BuildResult::err_invalid_building_type: return "err_invalid_building_type";
         case BuildResult::err_pre_placed_only: return "err_pre_placed_only";
         case BuildResult::err_building_limit_reached: return "err_building_limit_reached";
+    }
+    return "unknown";
+}
+
+uint32_t BuildingSystem::count_active(uint8_t player_id, BuildingKind kind) const noexcept {
+    uint32_t count = 0;
+    buildings_.for_each([&](Handle, const Building& b) {
+        if (b.owner_player_id == player_id && b.kind == kind && b.state == BuildingState::active) {
+            ++count;
+        }
+    });
+    return count;
+}
+
+const char* BuildingSystem::to_string(ProduceResult res) noexcept {
+    switch (res) {
+        case ProduceResult::success: return "success";
+        case ProduceResult::err_out_of_bounds: return "err_out_of_bounds";
+        case ProduceResult::err_no_building_at_tile: return "err_no_building_at_tile";
+        case ProduceResult::err_not_owner: return "err_not_owner";
+        case ProduceResult::err_not_unit_factory: return "err_not_unit_factory";
+        case ProduceResult::err_not_active: return "err_not_active";
+        case ProduceResult::err_queue_full: return "err_queue_full";
+        case ProduceResult::err_invalid_unit_type: return "err_invalid_unit_type";
+        case ProduceResult::err_insufficient_resources: return "err_insufficient_resources";
     }
     return "unknown";
 }

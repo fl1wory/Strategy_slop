@@ -7,7 +7,10 @@
 #include <vector>
 #include <string>
 
+#include "test_helpers.hpp"
+
 using namespace slop;
+using namespace slop::test;
 
 #ifndef TEST_DATA_DIR
 #define TEST_DATA_DIR "data"
@@ -27,7 +30,7 @@ protected:
         Handle handle = building_sys->pool().emplace();
         Building* b = building_sys->pool().get(handle);
         b->handle = handle;
-        b->config_id = "test_storage";
+        b->kind = BuildingKind::generic;
         b->owner_player_id = 1;
         b->top_left = pos;
         b->width = w;
@@ -39,11 +42,11 @@ protected:
         b->build_time_ticks = 0;
         b->build_progress_ticks = 0;
 
-        b->inventory.set_stack_limit("iron_ore", capacity);
-        b->inventory.set_stack_limit("copper_ore", capacity);
-        b->inventory.set_stack_limit("iron_plate", capacity);
-        b->inventory.set_stack_limit("item_up", capacity);
-        b->inventory.set_stack_limit("item_left", capacity);
+        b->inventory.set_stack_limit(I("iron_ore"), capacity);
+        b->inventory.set_stack_limit(I("copper_ore"), capacity);
+        b->inventory.set_stack_limit(I("iron_plate"), capacity);
+        b->inventory.set_stack_limit(ItemId{10}, capacity);
+        b->inventory.set_stack_limit(ItemId{11}, capacity);
 
         uint32_t bid = handle.index + 1;
         for (uint32_t dy = 0; dy < h; ++dy) {
@@ -79,12 +82,12 @@ TEST_F(ConveyorTest, ThroughputMatchesConfig) {
     // Continuous injection at (10, 10) whenever empty
     for (uint32_t tick = 0; tick < 450; ++tick) {
         if (!conveyor_sys->get_conveyor({10, 10})->has_item) {
-            conveyor_sys->inject_item({10, 10}, "iron_ore");
+            conveyor_sys->inject_item({10, 10}, I("iron_ore"));
         }
 
-        uint32_t count_before = storage->inventory.get_count("iron_ore");
+        uint32_t count_before = storage->inventory.get_count(I("iron_ore"));
         conveyor_sys->tick();
-        uint32_t count_after = storage->inventory.get_count("iron_ore");
+        uint32_t count_after = storage->inventory.get_count(I("iron_ore"));
 
         if (count_after > count_before) {
             delivery_ticks.push_back(tick);
@@ -122,7 +125,7 @@ TEST_F(ConveyorTest, BackpressureBlocksLineWithoutItemLoss) {
 
     // Inject 5 items (one onto each conveyor tile)
     for (int32_t x = 10; x <= 14; ++x) {
-        EXPECT_TRUE(conveyor_sys->inject_item({x, 10}, "iron_ore"));
+        EXPECT_TRUE(conveyor_sys->inject_item({x, 10}, I("iron_ore")));
     }
     EXPECT_EQ(conveyor_sys->total_items_on_conveyors(), 5u);
 
@@ -138,7 +141,7 @@ TEST_F(ConveyorTest, BackpressureBlocksLineWithoutItemLoss) {
         const ConveyorTile* c = conveyor_sys->get_conveyor({x, 10});
         ASSERT_NE(c, nullptr);
         EXPECT_TRUE(c->has_item);
-        EXPECT_EQ(c->item_id, "iron_ore");
+        EXPECT_EQ(c->item, I("iron_ore"));
         EXPECT_EQ(c->progress_ticks, 14u) << "Tile " << x << " not at maximum progress during jam";
     }
 
@@ -151,7 +154,7 @@ TEST_F(ConveyorTest, BackpressureBlocksLineWithoutItemLoss) {
     }
 
     // All 5 items successfully delivered into building
-    EXPECT_EQ(storage->inventory.get_count("iron_ore"), 5u);
+    EXPECT_EQ(storage->inventory.get_count(I("iron_ore")), 5u);
     // Conveyor line is now completely empty
     EXPECT_EQ(conveyor_sys->total_items_on_conveyors(), 0u);
 }
@@ -170,50 +173,50 @@ TEST_F(ConveyorTest, MergeArbitrationClockwiseRoundRobin) {
 
     Building* storage = create_test_storage({12, 10}, 2, 2, 1000);
 
-    std::vector<std::string> received_items;
+    std::vector<ItemId> received_items;
 
-    // Run for 600 ticks, continuously feeding UP with "item_up" and LEFT with "item_left"
+    // Run for 600 ticks, continuously feeding UP with ItemId{10} and LEFT with ItemId{11}
     for (uint32_t tick = 0; tick < 600; ++tick) {
         if (!conveyor_sys->get_conveyor({10, 9})->has_item) {
-            conveyor_sys->inject_item({10, 9}, "item_up");
+            conveyor_sys->inject_item({10, 9}, ItemId{10});
         }
         if (!conveyor_sys->get_conveyor({9, 10})->has_item) {
-            conveyor_sys->inject_item({9, 10}, "item_left");
+            conveyor_sys->inject_item({9, 10}, ItemId{11});
         }
 
-        uint32_t up_before = storage->inventory.get_count("item_up");
-        uint32_t left_before = storage->inventory.get_count("item_left");
+        uint32_t up_before = storage->inventory.get_count(ItemId{10});
+        uint32_t left_before = storage->inventory.get_count(ItemId{11});
 
         conveyor_sys->tick();
 
-        uint32_t up_after = storage->inventory.get_count("item_up");
-        uint32_t left_after = storage->inventory.get_count("item_left");
+        uint32_t up_after = storage->inventory.get_count(ItemId{10});
+        uint32_t left_after = storage->inventory.get_count(ItemId{11});
 
         if (up_after > up_before) {
-            received_items.push_back("item_up");
+            received_items.push_back(ItemId{10});
         }
         if (left_after > left_before) {
-            received_items.push_back("item_left");
+            received_items.push_back(ItemId{11});
         }
     }
 
     ASSERT_GE(received_items.size(), 20u);
 
-    // Initial tie-break check: conveyor_id 101 (UP) < 102 (LEFT), so first must be "item_up"
-    EXPECT_EQ(received_items[0], "item_up");
+    // Initial tie-break check: conveyor_id 101 (UP) < 102 (LEFT), so first must be ItemId{10}
+    EXPECT_EQ(received_items[0], ItemId{10});
 
     // Round-robin arbitration check: subsequent items must strictly alternate UP, LEFT, UP, LEFT...
     for (size_t i = 0; i < received_items.size(); ++i) {
         if (i % 2 == 0) {
-            EXPECT_EQ(received_items[i], "item_up") << "Mismatch at index " << i;
+            EXPECT_EQ(received_items[i], ItemId{10}) << "Mismatch at index " << i;
         } else {
-            EXPECT_EQ(received_items[i], "item_left") << "Mismatch at index " << i;
+            EXPECT_EQ(received_items[i], ItemId{11}) << "Mismatch at index " << i;
         }
     }
 
     // Fair 50/50 distribution check
-    uint32_t total_up = storage->inventory.get_count("item_up");
-    uint32_t total_left = storage->inventory.get_count("item_left");
+    uint32_t total_up = storage->inventory.get_count(ItemId{10});
+    uint32_t total_left = storage->inventory.get_count(ItemId{11});
     EXPECT_EQ(total_up, total_left);
 }
 
@@ -232,48 +235,48 @@ TEST_F(ConveyorTest, ThreeBranchMergeArbitrationClockwise) {
     conveyor_sys->register_conveyor({9, 10}, Direction::left, 50);
 
     Building* storage = create_test_storage({7, 9}, 2, 2, 1000);
-    storage->inventory.set_stack_limit("item_up", 1000);
-    storage->inventory.set_stack_limit("item_right", 1000);
-    storage->inventory.set_stack_limit("item_down", 1000);
+    storage->inventory.set_stack_limit(ItemId{10}, 1000);
+    storage->inventory.set_stack_limit(ItemId{12}, 1000);
+    storage->inventory.set_stack_limit(ItemId{13}, 1000);
 
-    std::vector<std::string> received;
+    std::vector<ItemId> received;
 
     for (uint32_t tick = 0; tick < 600; ++tick) {
         if (!conveyor_sys->get_conveyor({10, 9})->has_item) {
-            conveyor_sys->inject_item({10, 9}, "item_up");
+            conveyor_sys->inject_item({10, 9}, ItemId{10});
         }
         if (!conveyor_sys->get_conveyor({11, 10})->has_item) {
-            conveyor_sys->inject_item({11, 10}, "item_right");
+            conveyor_sys->inject_item({11, 10}, ItemId{12});
         }
         if (!conveyor_sys->get_conveyor({10, 11})->has_item) {
-            conveyor_sys->inject_item({10, 11}, "item_down");
+            conveyor_sys->inject_item({10, 11}, ItemId{13});
         }
 
-        uint32_t u0 = storage->inventory.get_count("item_up");
-        uint32_t r0 = storage->inventory.get_count("item_right");
-        uint32_t d0 = storage->inventory.get_count("item_down");
+        uint32_t u0 = storage->inventory.get_count(ItemId{10});
+        uint32_t r0 = storage->inventory.get_count(ItemId{12});
+        uint32_t d0 = storage->inventory.get_count(ItemId{13});
 
         conveyor_sys->tick();
 
-        if (storage->inventory.get_count("item_up") > u0) received.push_back("item_up");
-        if (storage->inventory.get_count("item_right") > r0) received.push_back("item_right");
-        if (storage->inventory.get_count("item_down") > d0) received.push_back("item_down");
+        if (storage->inventory.get_count(ItemId{10}) > u0) received.push_back(ItemId{10});
+        if (storage->inventory.get_count(ItemId{12}) > r0) received.push_back(ItemId{12});
+        if (storage->inventory.get_count(ItemId{13}) > d0) received.push_back(ItemId{13});
     }
 
     ASSERT_GE(received.size(), 18u);
 
-    // Initial tie-break: lowest ID is UP (10 < 20 < 30) -> "item_up"
+    // Initial tie-break: lowest ID is UP (10 < 20 < 30) -> ItemId{10}
     // Subsequent: clockwise from UP (0):
-    // step 1: right (1) -> "item_right"
-    // step 2: down (2) -> "item_down"
-    // step 3: up (0) -> "item_up" ...
+    // step 1: right (1) -> ItemId{12}
+    // step 2: down (2) -> ItemId{13}
+    // step 3: up (0) -> ItemId{10} ...
     for (size_t i = 0; i < received.size(); ++i) {
         if (i % 3 == 0) {
-            EXPECT_EQ(received[i], "item_up") << "Mismatch at index " << i;
+            EXPECT_EQ(received[i], ItemId{10}) << "Mismatch at index " << i;
         } else if (i % 3 == 1) {
-            EXPECT_EQ(received[i], "item_right") << "Mismatch at index " << i;
+            EXPECT_EQ(received[i], ItemId{12}) << "Mismatch at index " << i;
         } else {
-            EXPECT_EQ(received[i], "item_down") << "Mismatch at index " << i;
+            EXPECT_EQ(received[i], ItemId{13}) << "Mismatch at index " << i;
         }
     }
 }
@@ -288,10 +291,10 @@ TEST_F(ConveyorTest, TurnAndLoopCarouselWithoutDeadlock) {
     conveyor_sys->register_conveyor({10, 11}, Direction::up, 4);
 
     // Fill all 4 slots with distinct items
-    EXPECT_TRUE(conveyor_sys->inject_item({10, 10}, "item_A"));
-    EXPECT_TRUE(conveyor_sys->inject_item({11, 10}, "item_B"));
-    EXPECT_TRUE(conveyor_sys->inject_item({11, 11}, "item_C"));
-    EXPECT_TRUE(conveyor_sys->inject_item({10, 11}, "item_D"));
+    EXPECT_TRUE(conveyor_sys->inject_item({10, 10}, ItemId{10}));
+    EXPECT_TRUE(conveyor_sys->inject_item({11, 10}, ItemId{11}));
+    EXPECT_TRUE(conveyor_sys->inject_item({11, 11}, ItemId{12}));
+    EXPECT_TRUE(conveyor_sys->inject_item({10, 11}, ItemId{13}));
 
     // Run for 300 ticks (20 full revolutions of the 4-tile ring)
     for (uint32_t tick = 0; tick < 300; ++tick) {
@@ -300,10 +303,10 @@ TEST_F(ConveyorTest, TurnAndLoopCarouselWithoutDeadlock) {
     }
 
     // At tick 300 (multiple of 60 ticks per revolution), items return to starting tiles
-    EXPECT_EQ(conveyor_sys->get_conveyor({10, 10})->item_id, "item_A");
-    EXPECT_EQ(conveyor_sys->get_conveyor({11, 10})->item_id, "item_B");
-    EXPECT_EQ(conveyor_sys->get_conveyor({11, 11})->item_id, "item_C");
-    EXPECT_EQ(conveyor_sys->get_conveyor({10, 11})->item_id, "item_D");
+    EXPECT_EQ(conveyor_sys->get_conveyor({10, 10})->item, ItemId{10});
+    EXPECT_EQ(conveyor_sys->get_conveyor({11, 10})->item, ItemId{11});
+    EXPECT_EQ(conveyor_sys->get_conveyor({11, 11})->item, ItemId{12});
+    EXPECT_EQ(conveyor_sys->get_conveyor({10, 11})->item, ItemId{13});
 }
 
 // 5. Item conservation law test: 10,000 ticks in a complex randomized network
@@ -348,7 +351,7 @@ TEST_F(ConveyorTest, ConservationLaw10kRandomScenario) {
         uint32_t idx = rng.next_range(0, static_cast<uint32_t>(conveyor_positions.size() - 1));
         Vec2i p = conveyor_positions[idx];
         if (!conveyor_sys->get_conveyor(p)->has_item) {
-            std::string item_type = (placed % 2 == 0) ? "iron_ore" : "copper_ore";
+            ItemId item_type = (placed % 2 == 0) ? I("iron_ore") : I("copper_ore");
             conveyor_sys->inject_item(p, item_type);
             placed++;
         }

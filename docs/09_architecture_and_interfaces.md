@@ -21,8 +21,8 @@
   |     └── state:             std::vector<BuildingSpecificState>
   |-- UnitPool:
   |     ├── dense_entity_id:   std::vector<uint32_t>
-  |     ├── position:          std::vector<Vec2f> (pixel_x, pixel_y)
-  |     ├── velocity:          std::vector<Vec2f> (vx, vy)
+  |     ├── position:          FixedVec2 (pixel_x, pixel_y; фіксована кома 16.16, див. Q-010)
+  |     ├── velocity:          FixedVec2 (px/тік)
   |     ├── combat:            std::vector<UnitCombatComponent>
   |     └── health:            std::vector<HealthComponent>
   |-- ConveyorGrid (128x128 масив ConveyorCell: dir, item_id, progress)

@@ -2,7 +2,10 @@
 #include "sim/building.hpp"
 #include "sim/data_loader.hpp"
 
+#include "test_helpers.hpp"
+
 using namespace slop;
+using namespace slop::test;
 
 #ifndef TEST_DATA_DIR
 #define TEST_DATA_DIR "data"
@@ -24,38 +27,39 @@ protected:
 
 TEST(InventoryTest, BasicAddRemoveLimits) {
     Inventory inv;
-    inv.set_stack_limit("iron_plate", 50);
+    inv.set_stack_limit(I("iron_plate"), 50);
 
-    EXPECT_EQ(inv.get_count("iron_plate"), 0u);
-    EXPECT_EQ(inv.get_free_space("iron_plate"), 50u);
+    EXPECT_EQ(inv.get_count(I("iron_plate")), 0u);
+    EXPECT_EQ(inv.get_free_space(I("iron_plate")), 50u);
 
     // Add within limit
-    uint32_t added = inv.add("iron_plate", 30);
+    uint32_t added = inv.add(I("iron_plate"), 30);
     EXPECT_EQ(added, 30u);
-    EXPECT_EQ(inv.get_count("iron_plate"), 30u);
-    EXPECT_EQ(inv.get_free_space("iron_plate"), 20u);
+    EXPECT_EQ(inv.get_count(I("iron_plate")), 30u);
+    EXPECT_EQ(inv.get_free_space(I("iron_plate")), 20u);
 
     // Add exceeding limit (should cap at 50)
-    uint32_t added_overflow = inv.add("iron_plate", 30);
+    uint32_t added_overflow = inv.add(I("iron_plate"), 30);
     EXPECT_EQ(added_overflow, 20u);
-    EXPECT_EQ(inv.get_count("iron_plate"), 50u);
-    EXPECT_EQ(inv.get_free_space("iron_plate"), 0u);
+    EXPECT_EQ(inv.get_count(I("iron_plate")), 50u);
+    EXPECT_EQ(inv.get_free_space(I("iron_plate")), 0u);
 
     // Remove
-    uint32_t removed = inv.remove("iron_plate", 15);
+    uint32_t removed = inv.remove(I("iron_plate"), 15);
     EXPECT_EQ(removed, 15u);
-    EXPECT_EQ(inv.get_count("iron_plate"), 35u);
+    EXPECT_EQ(inv.get_count(I("iron_plate")), 35u);
 
     // Clear
     inv.clear();
-    EXPECT_EQ(inv.get_count("iron_plate"), 0u);
-    EXPECT_TRUE(inv.items().empty());
+    EXPECT_EQ(inv.get_count(I("iron_plate")), 0u);
+    EXPECT_TRUE(inv.empty());
 }
 
 TEST_F(BuildingTest, InitialCoresSetup) {
     Building* core1 = sys->get_core(1);
     ASSERT_NE(core1, nullptr);
-    EXPECT_EQ(core1->config_id, "core");
+    EXPECT_EQ(core1->type, B("core"));
+    EXPECT_EQ(core1->kind, BuildingKind::core);
     EXPECT_EQ(core1->owner_player_id, 1u);
     EXPECT_EQ(core1->top_left.x, 16);
     EXPECT_EQ(core1->top_left.y, 16);
@@ -65,17 +69,17 @@ TEST_F(BuildingTest, InitialCoresSetup) {
     EXPECT_EQ(core1->state, BuildingState::active);
 
     // Initial resources from docs/06
-    EXPECT_EQ(core1->inventory.get_count("iron_plate"), 100u);
-    EXPECT_EQ(core1->inventory.get_count("copper_wire"), 50u);
-    EXPECT_EQ(core1->inventory.get_count("ammo_pack"), 20u);
-    EXPECT_EQ(core1->inventory.get_count("circuit"), 0u);
+    EXPECT_EQ(core1->inventory.get_count(I("iron_plate")), 100u);
+    EXPECT_EQ(core1->inventory.get_count(I("copper_wire")), 50u);
+    EXPECT_EQ(core1->inventory.get_count(I("ammo_pack")), 20u);
+    EXPECT_EQ(core1->inventory.get_count(I("circuit")), 0u);
 
     Building* core2 = sys->get_core(2);
     ASSERT_NE(core2, nullptr);
     EXPECT_EQ(core2->owner_player_id, 2u);
     EXPECT_EQ(core2->top_left.x, 108);
     EXPECT_EQ(core2->top_left.y, 108);
-    EXPECT_EQ(core2->inventory.get_count("iron_plate"), 100u);
+    EXPECT_EQ(core2->inventory.get_count(I("iron_plate")), 100u);
 
     // Check map tile occupancy
     for (int dy = 0; dy < 4; ++dy) {
@@ -89,7 +93,7 @@ TEST_F(BuildingTest, InitialCoresSetup) {
 TEST_F(BuildingTest, BuildFootprintsAndOccupancy) {
     // 1x1 Wall at (21, 21)
     Handle h_wall;
-    BuildResult r1 = sys->build(1, "wall", {21, 21}, &h_wall);
+    BuildResult r1 = sys->build(1, B("wall"), {21, 21}, &h_wall);
     EXPECT_EQ(r1, BuildResult::success);
     EXPECT_NE(map.at(21, 21).building_id, 0u);
     EXPECT_FALSE(map.at(21, 21).is_buildable());
@@ -97,7 +101,7 @@ TEST_F(BuildingTest, BuildFootprintsAndOccupancy) {
 
     // 2x2 Turret at (22, 22)
     Handle h_turret;
-    BuildResult r2 = sys->build(1, "turret", {22, 22}, &h_turret);
+    BuildResult r2 = sys->build(1, B("turret"), {22, 22}, &h_turret);
     EXPECT_EQ(r2, BuildResult::success);
     for (int dy = 0; dy < 2; ++dy) {
         for (int dx = 0; dx < 2; ++dx) {
@@ -108,9 +112,9 @@ TEST_F(BuildingTest, BuildFootprintsAndOccupancy) {
 
     // 3x3 Unit Factory at (25, 25)
     // Unit factory costs 50 iron_plate + 10 circuit. Give core circuits first.
-    sys->get_core(1)->inventory.add("circuit", 10);
+    sys->get_core(1)->inventory.add(I("circuit"), 10);
     Handle h_uf;
-    BuildResult r3 = sys->build(1, "unit_factory", {25, 25}, &h_uf);
+    BuildResult r3 = sys->build(1, B("unit_factory"), {25, 25}, &h_uf);
     EXPECT_EQ(r3, BuildResult::success);
     for (int dy = 0; dy < 3; ++dy) {
         for (int dx = 0; dx < 3; ++dx) {
@@ -123,7 +127,7 @@ TEST_F(BuildingTest, BuildFootprintsAndOccupancy) {
 TEST_F(BuildingTest, ConstructionTimerAndActivation) {
     // Wall has build_time_ticks = 15
     Handle h_wall;
-    BuildResult r = sys->build(1, "wall", {20, 20}, &h_wall);
+    BuildResult r = sys->build(1, B("wall"), {20, 20}, &h_wall);
     ASSERT_EQ(r, BuildResult::success);
 
     Building* wall = sys->get_building(h_wall);
@@ -145,15 +149,15 @@ TEST_F(BuildingTest, ConstructionTimerAndActivation) {
 TEST_F(BuildingTest, DemolitionAndTileFreeingNoGhosts) {
     // Build 2x2 Turret at (22, 22)
     Handle h_turret;
-    ASSERT_EQ(sys->build(1, "turret", {22, 22}, &h_turret), BuildResult::success);
+    ASSERT_EQ(sys->build(1, B("turret"), {22, 22}, &h_turret), BuildResult::success);
     Building* turret = sys->get_building(h_turret);
     ASSERT_NE(turret, nullptr);
 
     // Place dummy internal ammo inside turret
-    turret->inventory.add("ammo_pack", 15);
-    EXPECT_EQ(turret->inventory.get_count("ammo_pack"), 15u);
+    turret->inventory.add(I("ammo_pack"), 15);
+    EXPECT_EQ(turret->inventory.get_count(I("ammo_pack")), 15u);
 
-    uint32_t core_iron_before = sys->get_core(1)->inventory.get_count("iron_plate");
+    uint32_t core_iron_before = sys->get_core(1)->inventory.get_count(I("iron_plate"));
 
     // Demolish building
     DemolishResult d_res = sys->demolish(1, {22, 22});
@@ -163,7 +167,7 @@ TEST_F(BuildingTest, DemolitionAndTileFreeingNoGhosts) {
     EXPECT_EQ(sys->get_building(h_turret), nullptr);
 
     // 2. 50% refund added to player 1 core (turret costs 20 iron_plate -> refund 10)
-    uint32_t core_iron_after = sys->get_core(1)->inventory.get_count("iron_plate");
+    uint32_t core_iron_after = sys->get_core(1)->inventory.get_count(I("iron_plate"));
     EXPECT_EQ(core_iron_after, core_iron_before + 10u);
 
     // 3. NO GHOST TILES: All 4 tiles of the 2x2 footprint must be completely free
@@ -176,7 +180,7 @@ TEST_F(BuildingTest, DemolitionAndTileFreeingNoGhosts) {
     }
 
     // 4. Can immediately build on the exact same freed tiles
-    EXPECT_EQ(sys->build(1, "wall", {22, 22}), BuildResult::success);
+    EXPECT_EQ(sys->build(1, B("wall"), {22, 22}), BuildResult::success);
 }
 
 // =========================================================================
@@ -185,12 +189,12 @@ TEST_F(BuildingTest, DemolitionAndTileFreeingNoGhosts) {
 
 TEST_F(BuildingTest, ErrorBuildOutOfBounds) {
     // Partially outside right border
-    EXPECT_EQ(sys->build(1, "turret", {127, 20}), BuildResult::err_out_of_bounds);
+    EXPECT_EQ(sys->build(1, B("turret"), {127, 20}), BuildResult::err_out_of_bounds);
     // Partially outside bottom border
-    EXPECT_EQ(sys->build(1, "turret", {20, 127}), BuildResult::err_out_of_bounds);
+    EXPECT_EQ(sys->build(1, B("turret"), {20, 127}), BuildResult::err_out_of_bounds);
     // Negative coordinates
-    EXPECT_EQ(sys->build(1, "wall", {-1, 20}), BuildResult::err_out_of_bounds);
-    EXPECT_EQ(sys->build(1, "wall", {20, -1}), BuildResult::err_out_of_bounds);
+    EXPECT_EQ(sys->build(1, B("wall"), {-1, 20}), BuildResult::err_out_of_bounds);
+    EXPECT_EQ(sys->build(1, B("wall"), {20, -1}), BuildResult::err_out_of_bounds);
 }
 
 TEST_F(BuildingTest, ErrorBuildTileNotBuildable) {
@@ -209,39 +213,39 @@ TEST_F(BuildingTest, ErrorBuildTileNotBuildable) {
     }
     ASSERT_NE(rock_x, -1);
 
-    EXPECT_EQ(sys->build(1, "wall", {rock_x, rock_y}), BuildResult::err_tile_not_buildable);
+    EXPECT_EQ(sys->build(1, B("wall"), {rock_x, rock_y}), BuildResult::err_tile_not_buildable);
 }
 
 TEST_F(BuildingTest, ErrorBuildTileOccupied) {
-    ASSERT_EQ(sys->build(1, "wall", {20, 20}), BuildResult::success);
+    ASSERT_EQ(sys->build(1, B("wall"), {20, 20}), BuildResult::success);
     // Attempt to build wall at same occupied tile
-    EXPECT_EQ(sys->build(1, "wall", {20, 20}), BuildResult::err_tile_occupied);
+    EXPECT_EQ(sys->build(1, B("wall"), {20, 20}), BuildResult::err_tile_occupied);
     // Attempt to overlap 2x2 turret on occupied tile
-    EXPECT_EQ(sys->build(1, "turret", {19, 19}), BuildResult::err_tile_occupied);
+    EXPECT_EQ(sys->build(1, B("turret"), {19, 19}), BuildResult::err_tile_occupied);
 }
 
 TEST_F(BuildingTest, ErrorBuildInsufficientResources) {
     // Empty player 1 core
     sys->get_core(1)->inventory.clear();
-    EXPECT_EQ(sys->build(1, "wall", {20, 20}), BuildResult::err_insufficient_resources);
+    EXPECT_EQ(sys->build(1, B("wall"), {20, 20}), BuildResult::err_insufficient_resources);
 }
 
 TEST_F(BuildingTest, ErrorBuildDrillRequiresOre) {
     // Drill (2x2) requires at least 1 ore tile underneath.
     // Position (20, 20) in safe zone is pure floor without ore.
-    EXPECT_EQ(sys->build(1, "drill", {20, 20}), BuildResult::err_drill_requires_ore);
+    EXPECT_EQ(sys->build(1, B("drill"), {20, 20}), BuildResult::err_drill_requires_ore);
 
     // Starter ore is at (25, 18). Building drill there must succeed!
-    EXPECT_EQ(sys->build(1, "drill", {25, 18}), BuildResult::success);
+    EXPECT_EQ(sys->build(1, B("drill"), {25, 18}), BuildResult::success);
 }
 
 TEST_F(BuildingTest, ErrorBuildInvalidBuildingType) {
-    EXPECT_EQ(sys->build(1, "mega_death_laser", {20, 20}), BuildResult::err_invalid_building_type);
+    EXPECT_EQ(sys->build(1, B("mega_death_laser"), {20, 20}), BuildResult::err_invalid_building_type);
 }
 
 TEST_F(BuildingTest, ErrorBuildPrePlacedOnly) {
     // Cannot build "core" dynamically
-    EXPECT_EQ(sys->build(1, "core", {20, 20}), BuildResult::err_pre_placed_only);
+    EXPECT_EQ(sys->build(1, B("core"), {20, 20}), BuildResult::err_pre_placed_only);
 }
 
 // =========================================================================
@@ -263,7 +267,7 @@ TEST_F(BuildingTest, ErrorDemolishNotOwner) {
     EXPECT_EQ(sys->demolish(1, {108, 108}), DemolishResult::err_cannot_demolish_core);
 
     // Build a turret for Player 2
-    ASSERT_EQ(sys->build(2, "wall", {100, 100}), BuildResult::success);
+    ASSERT_EQ(sys->build(2, B("wall"), {100, 100}), BuildResult::success);
     // Player 1 attempts to demolish Player 2's wall
     EXPECT_EQ(sys->demolish(1, {100, 100}), DemolishResult::err_not_owner);
 }

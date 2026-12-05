@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "sim/data_loader.hpp"
+#include "test_helpers.hpp"
 #include <filesystem>
 
 using namespace slop;
@@ -31,9 +32,9 @@ TEST(ConfigTest, LoadValidDataDirectory) {
     EXPECT_EQ(r_iron->building_id, "resource_factory");
     EXPECT_EQ(r_iron->craft_time_ticks, 30u);
     EXPECT_EQ(r_iron->inputs.size(), 1u);
-    EXPECT_EQ(r_iron->inputs[0].item_id, "iron_ore");
+    EXPECT_EQ(r_iron->inputs[0].item_name, "iron_ore");
     EXPECT_EQ(r_iron->inputs[0].count, 2u);
-    EXPECT_EQ(r_iron->output.item_id, "iron_plate");
+    EXPECT_EQ(r_iron->output.item_name, "iron_plate");
     EXPECT_EQ(r_iron->output.count, 1u);
 
     // Verify building counts and presence
@@ -108,30 +109,101 @@ TEST(ConfigTest, CatchInvalidRecipeFields) {
 }
 
 TEST(ConfigTest, CatchCrossReferenceErrors) {
-    GameConfig config;
-    // Add 1 valid item: iron_ore
-    ItemConfig item_cfg{};
-    item_cfg.id = "iron_ore";
-    item_cfg.name = "Iron Ore";
-    item_cfg.stack_limit = 100;
-    config.items_by_id["iron_ore"] = item_cfg;
-
-    BuildingConfig bld_cfg{};
-    bld_cfg.id = "resource_factory";
-    bld_cfg.name = "Factory";
-    config.buildings_by_id["resource_factory"] = bld_cfg;
+    const std::string items = R"({"items": [{"id": "iron_ore", "stack_limit": 100}]})";
+    const std::string buildings = R"({"buildings": [{
+        "id": "resource_factory", "size_tiles": {"width": 2, "height": 2}, "max_health": 100
+    }]})";
 
     // Recipe references unknown output item "gold_plate"
-    config.recipes.push_back(RecipeConfig{
-        .id = "bad_recipe",
-        .name = "Bad",
-        .building_id = "resource_factory",
-        .craft_time_ticks = 10,
-        .inputs = { ItemCost{"iron_ore", 1} },
-        .output = ItemCost{"gold_plate", 1}
-    });
+    {
+        GameConfig config;
+        DataLoader::load_items_from_json(config, items);
+        DataLoader::load_buildings_from_json(config, buildings);
+        DataLoader::load_recipes_from_json(config, R"({"recipes": [{
+            "id": "bad_recipe", "building": "resource_factory", "craft_time_ticks": 10,
+            "inputs": [{"item": "iron_ore", "count": 1}],
+            "output": {"item": "gold_plate", "count": 1}
+        }]})");
+        EXPECT_THROW(DataLoader::resolve_references(config), ConfigValidationError);
+    }
+    // Recipe references unknown building
+    {
+        GameConfig config;
+        DataLoader::load_items_from_json(config, items);
+        DataLoader::load_buildings_from_json(config, buildings);
+        DataLoader::load_recipes_from_json(config, R"({"recipes": [{
+            "id": "bad_recipe", "building": "smelter", "craft_time_ticks": 10,
+            "inputs": [{"item": "iron_ore", "count": 1}],
+            "output": {"item": "iron_ore", "count": 1}
+        }]})");
+        EXPECT_THROW(DataLoader::resolve_references(config), ConfigValidationError);
+    }
+    // Unit cost references unknown item
+    {
+        GameConfig config;
+        DataLoader::load_items_from_json(config, items);
+        DataLoader::load_units_from_json(config, R"({"units": [{
+            "id": "u", "max_health": 10, "speed_tiles_per_sec": 1.0, "hitbox_radius_tiles": 0.3,
+            "attack_range_tiles": 1.0, "detection_range_tiles": 2.0, "damage_per_shot": 1,
+            "reload_ticks": 5, "build_time_ticks": 10, "cost": [{"item": "unobtainium", "count": 1}]
+        }]})");
+        EXPECT_THROW(DataLoader::resolve_references(config), ConfigValidationError);
+    }
+}
 
-    EXPECT_THROW(DataLoader::validate_cross_references(config), ConfigValidationError);
+TEST(ConfigTest, ResolvesTypedIds) {
+    GameConfig config = DataLoader::load_from_directory(TEST_DATA_DIR);
+
+    // Typed ids are dense indices into the definition tables
+    ItemId plate = config.item_id("iron_plate");
+    ASSERT_TRUE(plate.is_valid());
+    EXPECT_EQ(config.item(plate)->id, "iron_plate");
+    EXPECT_FALSE(config.item_id("no_such_item").is_valid());
+    EXPECT_EQ(config.item(ItemId::invalid()), nullptr);
+
+    // Recipe references are resolved
+    const RecipeConfig* r = config.find_recipe("recipe_iron_plate");
+    ASSERT_NE(r, nullptr);
+    EXPECT_EQ(r->building, config.building_type_id("resource_factory"));
+    EXPECT_EQ(r->inputs[0].item, config.item_id("iron_ore"));
+    EXPECT_EQ(r->output.item, plate);
+
+    // Building kinds are derived from ids
+    EXPECT_EQ(config.find_building("core")->kind, BuildingKind::core);
+    EXPECT_EQ(config.find_building("drill")->kind, BuildingKind::drill);
+    EXPECT_EQ(config.find_building("unit_factory")->kind, BuildingKind::unit_factory);
+    EXPECT_EQ(config.first_building_of_kind(BuildingKind::conveyor), config.building_type_id("conveyor"));
+
+    // Core starting resources come from data, not code
+    const auto& start = config.find_building("core")->specific_params.starting_resources;
+    ASSERT_EQ(start.size(), 3u);
+    EXPECT_EQ(start[0].item, plate);
+    EXPECT_EQ(start[0].count, 100u);
+
+    // Ore mapping
+    EXPECT_EQ(config.ore_item_for(TileType::ore_iron), config.item_id("iron_ore"));
+    EXPECT_EQ(config.ore_item_for(TileType::ore_copper), config.item_id("copper_ore"));
+    EXPECT_FALSE(config.ore_item_for(TileType::floor).is_valid());
+
+    // Units are loaded
+    ASSERT_EQ(config.units.size(), 2u);
+    const UnitConfig* scout = config.find_unit("scout_unit");
+    ASSERT_NE(scout, nullptr);
+    EXPECT_EQ(scout->max_health, 120u);
+    EXPECT_EQ(scout->build_time_ticks, 90u);
+    ASSERT_EQ(scout->cost.size(), 2u);
+    EXPECT_EQ(scout->cost[0].item, plate);
+}
+
+TEST(ConfigTest, RejectsTooManyItemTypes) {
+    std::string json = R"({"items": [)";
+    for (size_t i = 0; i <= kMaxItemTypes; ++i) {
+        if (i > 0) json += ",";
+        json += R"({"id": "item_)" + std::to_string(i) + R"(", "stack_limit": 10})";
+    }
+    json += "]}";
+    GameConfig config;
+    EXPECT_THROW(DataLoader::load_items_from_json(config, json), ConfigValidationError);
 }
 
 TEST(ConfigTest, CatchNonExistentDirectory) {
