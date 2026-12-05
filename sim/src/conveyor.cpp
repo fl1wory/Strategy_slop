@@ -62,7 +62,9 @@ void ConveyorSystem::register_conveyor(Vec2i pos, Direction dir, uint32_t id) {
         return;
     }
 
-    uint32_t assigned_id = (id == 0) ? static_cast<uint32_t>(conveyors_.size() + 1) : id;
+    // Monotonic ids: size()+1 would repeat after removals and make merge tie-breaks depend
+    // on vector slots instead of placement order.
+    uint32_t assigned_id = (id == 0) ? next_conveyor_id_++ : id;
     int32_t new_idx = static_cast<int32_t>(conveyors_.size());
     conveyors_.push_back(ConveyorTile{
         .pos = pos,
@@ -138,6 +140,7 @@ uint32_t ConveyorSystem::total_items_on_conveyors() const noexcept {
 
 void ConveyorSystem::clear() noexcept {
     conveyors_.clear();
+    next_conveyor_id_ = 1;
     grid_.assign(static_cast<size_t>(map_.width()) * map_.height(), -1);
 }
 

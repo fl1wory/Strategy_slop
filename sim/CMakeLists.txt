@@ -7,6 +7,7 @@ add_library(sim STATIC
     src/unit.cpp
     src/combat.cpp
     src/match.cpp
+    src/replay.cpp
     src/simulation.cpp
 )
 

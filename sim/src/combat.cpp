@@ -127,7 +127,7 @@ bool CombatSystem::line_of_fire_clear(uint8_t owner, FixedVec2 from, FixedVec2 t
     const FixedVec2 seg = to - from;
     const int64_t n = sample_count(seg, kLosStepPx);
     for (int64_t k = 1; k <= n; ++k) {
-        const Vec2i tile = units_.tile_of(lerp_point(from, seg, k, n));
+        const Vec2i tile = units_.tile_of(lerp_point(from, seg, k, n), owner);
         if (!map_.in_bounds(tile)) return false;
         const Tile& t = map_.at(tile);
         if (t.type == TileType::rock_obstacle) return false;
@@ -352,7 +352,7 @@ CombatSystem::TraceResult CombatSystem::trace(const Projectile& p, FixedVec2 fro
         }
 
         // 3. Terrain and enemy buildings
-        const Vec2i tile = units_.tile_of(pt);
+        const Vec2i tile = units_.tile_of(pt, p.owner_player_id);
         if (!map_.in_bounds(tile) || map_.at(tile).type == TileType::rock_obstacle) {
             ++stats_.terrain_hits;
             return TraceResult::terrain;

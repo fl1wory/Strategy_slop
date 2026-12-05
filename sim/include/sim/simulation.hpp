@@ -8,6 +8,7 @@
 #include "sim/unit.hpp"
 #include "sim/combat.hpp"
 #include "sim/match.hpp"
+#include "sim/xxhash.hpp"
 
 #include <vector>
 #include <cstdint>
@@ -69,6 +70,9 @@ public:
     /// Current simulation tick (starts at 0, incremented at the beginning of each step).
     [[nodiscard]] uint32_t current_tick() const noexcept { return current_tick_; }
 
+    /// Seed the match was generated from.
+    [[nodiscard]] uint64_t seed() const noexcept { return seed_; }
+
     /// Match outcome (docs/06 §2). `finished` is false while the match is running.
     [[nodiscard]] const MatchResult& result() const noexcept { return result_; }
     [[nodiscard]] bool is_finished() const noexcept { return result_.finished; }
@@ -91,9 +95,16 @@ public:
     [[nodiscard]] UnitSystem& units_mut() noexcept { return units_; }
     [[nodiscard]] CombatSystem& combat_mut() noexcept { return combat_; }
 
-    /// Computes a deterministic 64-bit hash of the entire simulation state:
-    /// map tiles, buildings (including inventories), conveyor items, units, rally points, RNG state.
-    [[nodiscard]] uint64_t compute_state_hash() const noexcept;
+    /// Version of the canonical binary state image (bump when serialize_state changes).
+    static constexpr uint32_t kStateFormatVersion = 1;
+
+    /// Writes the canonical little-endian binary image of the whole simulation state
+    /// (tick, RNG, map, buildings with inventories, conveyors, units, rally points,
+    /// factory queues, turrets, shields, match result, projectiles) into `w`.
+    void serialize_state(ByteWriter& w) const;
+
+    /// xxHash64 of serialize_state() (docs/07 §4.1 state checkpoints).
+    [[nodiscard]] uint64_t compute_state_hash() const;
 
 private:
     void execute_commands(uint8_t player_id, const std::vector<PlayerCommand>& commands,
@@ -104,6 +115,7 @@ private:
 
     const GameConfig& config_;
     BuildingTypeId conveyor_type_{};
+    uint64_t seed_{0};
     uint32_t current_tick_{0};
     Rng rng_;
     Map map_;
@@ -114,6 +126,7 @@ private:
     MatchResult result_{};
 
     std::vector<Handle> scratch_destroyed_;
+    mutable ByteWriter state_writer_;
 };
 
 } // namespace slop

@@ -91,6 +91,27 @@ struct Building {
     bool shield_collapsed{false};
 };
 
+/// Visits the tiles just outside a building's footprint, clockwise, starting from the
+/// owner's own "north" edge: world north for player 1, world south for player 2 (whose
+/// egocentric frame is rotated by 180°). Mirrored buildings of the two players are
+/// therefore visited in mirrored order, which keeps every perimeter tie-break fair.
+template <typename Func>
+void for_each_perimeter_tile(const Building& b, Func&& f) {
+    const int32_t x = b.top_left.x;
+    const int32_t y = b.top_left.y;
+    const int32_t w = static_cast<int32_t>(b.width);
+    const int32_t h = static_cast<int32_t>(b.height);
+    auto north = [&] { for (int32_t i = 0; i < w; ++i) f(Vec2i{x + i, y - 1}); };
+    auto east  = [&] { for (int32_t j = 0; j < h; ++j) f(Vec2i{x + w, y + j}); };
+    auto south = [&] { for (int32_t i = 0; i < w; ++i) f(Vec2i{x + w - 1 - i, y + h}); };
+    auto west  = [&] { for (int32_t j = 0; j < h; ++j) f(Vec2i{x - 1, y + h - 1 - j}); };
+    if (b.owner_player_id == 2) {
+        south(); west(); north(); east();
+    } else {
+        north(); east(); south(); west();
+    }
+}
+
 class ConveyorSystem;
 
 /// Manages building pool, tile occupancy, construction lifecycle, and commands.
@@ -148,8 +169,8 @@ public:
     /// Counts the player's active buildings of the given kind.
     [[nodiscard]] uint32_t count_active(uint8_t player_id, BuildingKind kind) const noexcept;
 
-    /// Incremented whenever building footprints are added or removed
-    /// (used to invalidate navigation data).
+    /// Incremented whenever a non-walkable building footprint is added or removed
+    /// (used to invalidate navigation data; conveyors are walkable and do not count).
     [[nodiscard]] uint32_t topology_version() const noexcept { return topology_version_; }
 
     [[nodiscard]] const Pool<Building>& pool() const noexcept { return buildings_; }

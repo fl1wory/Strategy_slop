@@ -3,6 +3,7 @@
 #include "sim/flow_field.hpp"
 #include "sim/unit.hpp"
 #include "sim/simulation.hpp"
+#include "sim/prng.hpp"
 
 #include "test_helpers.hpp"
 
@@ -448,4 +449,71 @@ TEST_F(UnitSimulationTest, DeterministicReplayWithUnits) {
     auto c = run({30, 50});
     EXPECT_EQ(a, b);
     EXPECT_NE(a.back(), c.back());
+}
+
+// ============================================================================
+// Mirror symmetry (Q-021): player 2's tie-breaks run in its own rotated frame
+// ============================================================================
+
+TEST(UnitSymmetryTest, MirroredClustersStayExactlyMirrored) {
+    const GameConfig& cfg = shared_config();
+    const int32_t W_RAW = 128 * 16 * Fixed::kOneRaw;
+    for (int trial = 0; trial < 150; ++trial) {
+        Map map;
+        map.init(128, 128);
+        Rng rng(static_cast<uint64_t>(trial));
+        // Symmetric rocks around the cluster
+        for (int k = 0; k < 40; ++k) {
+            const int x = static_cast<int>(rng.next_range(20, 50)), y = static_cast<int>(rng.next_range(20, 50));
+            map.at(x, y).type = TileType::rock_obstacle;
+            map.at(127 - x, 127 - y).type = TileType::rock_obstacle;
+        }
+        BuildingSystem bs(map, cfg);
+        UnitSystem us(map, bs, cfg);
+        const int n = 2 + static_cast<int>(rng.next_range(0, 10));
+        for (int k = 0; k < n; ++k) {
+            const int32_t x = 30 * 16 * Fixed::kOneRaw + static_cast<int32_t>(rng.next_range(0, 64 * Fixed::kOneRaw));
+            const int32_t y = 30 * 16 * Fixed::kOneRaw + static_cast<int32_t>(rng.next_range(0, 64 * Fixed::kOneRaw));
+            const UnitTypeId t = UnitTypeId::from_index(rng.next_range(0, 1));
+            us.spawn_unit(1, t, {Fixed::from_raw(x), Fixed::from_raw(y)});
+            us.spawn_unit(2, t, {Fixed::from_raw(W_RAW - x), Fixed::from_raw(W_RAW - y)});
+        }
+        us.set_rally_point(1, {32, 32});
+        us.set_rally_point(2, {95, 95});
+
+        for (int tick = 0; tick < 60; ++tick) {
+            us.update();
+            std::vector<const Unit*> u1, u2;
+            us.pool().for_each([&](Handle, const Unit& u) { (u.owner_player_id == 1 ? u1 : u2).push_back(&u); });
+            ASSERT_EQ(u1.size(), u2.size());
+            for (size_t k = 0; k < u1.size(); ++k) {
+                ASSERT_EQ(u1[k]->pos.x.raw, W_RAW - u2[k]->pos.x.raw) << "trial " << trial << " tick " << tick << " unit " << k;
+                ASSERT_EQ(u1[k]->pos.y.raw, W_RAW - u2[k]->pos.y.raw) << "trial " << trial << " tick " << tick << " unit " << k;
+            }
+        }
+    }
+}
+
+TEST(UnitSymmetryTest, RotatedFlowFieldIsTheMirrorOfTheUnrotatedOne) {
+    // Same symmetric obstacle layout; player 1's goal and player 2's mirrored goal.
+    std::vector<uint8_t> passable(128 * 128, 1);
+    Rng rng(5);
+    for (int k = 0; k < 600; ++k) {
+        const int x = static_cast<int>(rng.next_range(0, 127)), y = static_cast<int>(rng.next_range(0, 127));
+        passable[static_cast<size_t>(y) * 128 + x] = 0;
+        passable[static_cast<size_t>(127 - y) * 128 + (127 - x)] = 0;
+    }
+    FlowField f1, f2;
+    f1.init(128, 128);
+    f2.init(128, 128);
+    f1.compute(passable, {Vec2i{100, 90}}, false);
+    f2.compute(passable, {Vec2i{27, 37}}, true);
+    for (int32_t y = 0; y < 128; ++y) {
+        for (int32_t x = 0; x < 128; ++x) {
+            const Vec2i m{127 - x, 127 - y};
+            ASSERT_EQ(f1.distance({x, y}), f2.distance(m)) << x << "," << y;
+            const uint8_t d1 = f1.direction({x, y}), d2 = f2.direction(m);
+            ASSERT_EQ(d1 == FlowField::kNoDir ? d1 : static_cast<uint8_t>((d1 + 4) % 8), d2) << x << "," << y;
+        }
+    }
 }

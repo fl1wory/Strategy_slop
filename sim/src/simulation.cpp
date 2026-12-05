@@ -2,35 +2,11 @@
 
 namespace slop {
 
-// FNV-1a helpers
-namespace {
-
-constexpr uint64_t FNV_OFFSET = 14695981039346656037ULL;
-constexpr uint64_t FNV_PRIME  = 1099511628211ULL;
-
-[[nodiscard]] uint64_t fnv_hash_bytes(uint64_t h, const void* data, size_t len) noexcept {
-    const auto* p = static_cast<const uint8_t*>(data);
-    for (size_t i = 0; i < len; ++i) {
-        h ^= static_cast<uint64_t>(p[i]);
-        h *= FNV_PRIME;
-    }
-    return h;
-}
-
-[[nodiscard]] uint64_t fnv_hash_u32(uint64_t h, uint32_t v) noexcept {
-    return fnv_hash_bytes(h, &v, sizeof(v));
-}
-
-[[nodiscard]] uint64_t fnv_hash_u64(uint64_t h, uint64_t v) noexcept {
-    return fnv_hash_bytes(h, &v, sizeof(v));
-}
-
-
-} // namespace
 
 Simulation::Simulation(const GameConfig& config, uint64_t seed)
     : config_(config),
       conveyor_type_(config.first_building_of_kind(BuildingKind::conveyor)),
+      seed_(seed),
       rng_(seed), map_(), buildings_(map_, config), conveyors_(map_, buildings_, config),
       units_(map_, buildings_, config), combat_(map_, buildings_, units_, config) {
     scratch_destroyed_.reserve(64);
@@ -197,123 +173,128 @@ void Simulation::cleanup_destroyed() {
     }
 }
 
-uint64_t Simulation::compute_state_hash() const noexcept {
-    uint64_t h = FNV_OFFSET;
+void Simulation::serialize_state(ByteWriter& w) const {
+    w.clear();
+    w.u32(kStateFormatVersion);
 
     // 1. Current tick
-    h = fnv_hash_u32(h, current_tick_);
+    w.u32(current_tick_);
 
     // 2. RNG state
     RngState rs = rng_.get_state();
-    h = fnv_hash_u64(h, rs.state);
-    h = fnv_hash_u64(h, rs.inc);
+    w.u64(rs.state);
+    w.u64(rs.inc);
 
     // 3. Map hash
-    h = fnv_hash_u64(h, map_.compute_hash());
+    w.u64(map_.compute_hash());
 
     // 4. Buildings (deterministic traversal in ascending index order)
     uint32_t building_count = 0;
     buildings_.pool().for_each([&](Handle handle, const Building& b) {
-        h = fnv_hash_u32(h, handle.index);
-        h = fnv_hash_u32(h, handle.generation);
-        h = fnv_hash_u32(h, b.type.value);
-        h = fnv_hash_u32(h, static_cast<uint32_t>(b.owner_player_id));
-        h = fnv_hash_u32(h, static_cast<uint32_t>(b.top_left.x));
-        h = fnv_hash_u32(h, static_cast<uint32_t>(b.top_left.y));
-        h = fnv_hash_u32(h, b.current_health);
-        h = fnv_hash_u32(h, static_cast<uint32_t>(b.state));
-        h = fnv_hash_u32(h, b.build_progress_ticks);
-        h = fnv_hash_u32(h, b.active_recipe.value);
-        h = fnv_hash_u32(h, b.craft_progress_ticks);
+        w.u32(handle.index);
+        w.u32(handle.generation);
+        w.u32(b.type.value);
+        w.u32(static_cast<uint32_t>(b.owner_player_id));
+        w.u32(static_cast<uint32_t>(b.top_left.x));
+        w.u32(static_cast<uint32_t>(b.top_left.y));
+        w.u32(b.current_health);
+        w.u32(static_cast<uint32_t>(b.state));
+        w.u32(b.build_progress_ticks);
+        w.u32(b.active_recipe.value);
+        w.u32(b.craft_progress_ticks);
 
         // Inventory contents (ascending ItemId)
         b.inventory.for_each_item([&](ItemId item, uint32_t count) {
-            h = fnv_hash_u32(h, item.value);
-            h = fnv_hash_u32(h, count);
+            w.u32(item.value);
+            w.u32(count);
         });
         ++building_count;
     });
-    h = fnv_hash_u32(h, building_count);
+    w.u32(building_count);
 
     // 5. Conveyor items (sorted by conveyor index within vector)
     uint32_t conv_items = 0;
     for (const auto& c : conveyors_.conveyors()) {
-        h = fnv_hash_u32(h, static_cast<uint32_t>(c.pos.x));
-        h = fnv_hash_u32(h, static_cast<uint32_t>(c.pos.y));
-        h = fnv_hash_u32(h, static_cast<uint32_t>(c.direction));
-        h = fnv_hash_u32(h, c.has_item ? 1u : 0u);
+        w.u32(static_cast<uint32_t>(c.pos.x));
+        w.u32(static_cast<uint32_t>(c.pos.y));
+        w.u32(static_cast<uint32_t>(c.direction));
+        w.u32(c.has_item ? 1u : 0u);
         if (c.has_item) {
-            h = fnv_hash_u32(h, c.item.value);
-            h = fnv_hash_u32(h, c.progress_ticks);
+            w.u32(c.item.value);
+            w.u32(c.progress_ticks);
             ++conv_items;
         }
     }
-    h = fnv_hash_u32(h, conv_items);
+    w.u32(conv_items);
 
     // 6. Units (ascending slot index) and per-player navigation goals
     uint32_t unit_count = 0;
     units_.pool().for_each([&](Handle handle, const Unit& u) {
-        h = fnv_hash_u32(h, handle.index);
-        h = fnv_hash_u32(h, handle.generation);
-        h = fnv_hash_u32(h, u.type.value);
-        h = fnv_hash_u32(h, u.owner_player_id);
-        h = fnv_hash_u32(h, static_cast<uint32_t>(u.pos.x.raw));
-        h = fnv_hash_u32(h, static_cast<uint32_t>(u.pos.y.raw));
-        h = fnv_hash_u32(h, static_cast<uint32_t>(u.vel.x.raw));
-        h = fnv_hash_u32(h, static_cast<uint32_t>(u.vel.y.raw));
-        h = fnv_hash_u32(h, u.current_health);
-        h = fnv_hash_u32(h, u.reload_cooldown_ticks);
-        h = fnv_hash_u32(h, u.target_unit.index);
-        h = fnv_hash_u32(h, u.target_unit.generation);
-        h = fnv_hash_u32(h, u.target_building.index);
-        h = fnv_hash_u32(h, u.target_building.generation);
+        w.u32(handle.index);
+        w.u32(handle.generation);
+        w.u32(u.type.value);
+        w.u32(u.owner_player_id);
+        w.u32(static_cast<uint32_t>(u.pos.x.raw));
+        w.u32(static_cast<uint32_t>(u.pos.y.raw));
+        w.u32(static_cast<uint32_t>(u.vel.x.raw));
+        w.u32(static_cast<uint32_t>(u.vel.y.raw));
+        w.u32(u.current_health);
+        w.u32(u.reload_cooldown_ticks);
+        w.u32(u.target_unit.index);
+        w.u32(u.target_unit.generation);
+        w.u32(u.target_building.index);
+        w.u32(u.target_building.generation);
         ++unit_count;
     });
-    h = fnv_hash_u32(h, unit_count);
+    w.u32(unit_count);
     for (uint8_t p = 1; p <= 2; ++p) {
         auto rally = units_.rally_point(p);
-        h = fnv_hash_u32(h, rally.has_value() ? 1u : 0u);
+        w.u32(rally.has_value() ? 1u : 0u);
         if (rally) {
-            h = fnv_hash_u32(h, static_cast<uint32_t>(rally->x));
-            h = fnv_hash_u32(h, static_cast<uint32_t>(rally->y));
+            w.u32(static_cast<uint32_t>(rally->x));
+            w.u32(static_cast<uint32_t>(rally->y));
         }
     }
 
     // 7. Unit factory queues, turret reloads, shields
     buildings_.pool().for_each([&](Handle, const Building& b) {
         if (b.kind == BuildingKind::unit_factory) {
-            h = fnv_hash_u32(h, b.queued_unit.value);
-            h = fnv_hash_u32(h, b.unit_progress_ticks);
+            w.u32(b.queued_unit.value);
+            w.u32(b.unit_progress_ticks);
         } else if (b.kind == BuildingKind::turret) {
-            h = fnv_hash_u32(h, b.reload_cooldown_ticks);
+            w.u32(b.reload_cooldown_ticks);
         } else if (b.kind == BuildingKind::shield) {
-            h = fnv_hash_u32(h, b.shield_hp_milli);
-            h = fnv_hash_u32(h, b.ticks_since_shield_hit);
-            h = fnv_hash_u32(h, b.shield_collapsed ? 1u : 0u);
+            w.u32(b.shield_hp_milli);
+            w.u32(b.ticks_since_shield_hit);
+            w.u32(b.shield_collapsed ? 1u : 0u);
         }
     });
 
     // 8. Match outcome
-    h = fnv_hash_u32(h, result_.finished ? 1u : 0u);
-    h = fnv_hash_u32(h, result_.winner_player_id);
-    h = fnv_hash_u32(h, static_cast<uint32_t>(result_.reason));
+    w.u32(result_.finished ? 1u : 0u);
+    w.u32(result_.winner_player_id);
+    w.u32(static_cast<uint32_t>(result_.reason));
 
     // 9. Projectiles in flight (creation order)
     const auto& projectiles = combat_.projectiles();
-    h = fnv_hash_u32(h, static_cast<uint32_t>(projectiles.size()));
+    w.u32(static_cast<uint32_t>(projectiles.size()));
     for (const Projectile& p : projectiles) {
-        h = fnv_hash_u32(h, p.owner_player_id);
-        h = fnv_hash_u32(h, static_cast<uint32_t>(p.pos.x.raw));
-        h = fnv_hash_u32(h, static_cast<uint32_t>(p.pos.y.raw));
-        h = fnv_hash_u32(h, static_cast<uint32_t>(p.step.x.raw));
-        h = fnv_hash_u32(h, static_cast<uint32_t>(p.step.y.raw));
-        h = fnv_hash_u32(h, static_cast<uint32_t>(p.remaining.raw));
-        h = fnv_hash_u32(h, p.base_damage);
-        h = fnv_hash_u32(h, p.damage_type.value);
-        h = fnv_hash_u32(h, p.target_building.index);
+        w.u32(p.owner_player_id);
+        w.u32(static_cast<uint32_t>(p.pos.x.raw));
+        w.u32(static_cast<uint32_t>(p.pos.y.raw));
+        w.u32(static_cast<uint32_t>(p.step.x.raw));
+        w.u32(static_cast<uint32_t>(p.step.y.raw));
+        w.u32(static_cast<uint32_t>(p.remaining.raw));
+        w.u32(p.base_damage);
+        w.u32(p.damage_type.value);
+        w.u32(p.target_building.index);
     }
 
-    return h;
+}
+
+uint64_t Simulation::compute_state_hash() const {
+    serialize_state(state_writer_);
+    return state_writer_.xxh64();
 }
 
 } // namespace slop

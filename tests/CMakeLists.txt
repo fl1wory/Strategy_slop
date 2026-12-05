@@ -14,11 +14,19 @@ add_executable(unit_tests
     test_units.cpp
     test_combat.cpp
     test_match.cpp
+    test_agent_env.cpp
+    test_replay.cpp
 )
 
 target_compile_definitions(unit_tests PRIVATE
     TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/data"
 )
 
-target_link_libraries(unit_tests PRIVATE GTest::gtest GTest::gtest_main sim)
+target_link_libraries(unit_tests PRIVATE GTest::gtest GTest::gtest_main sim ai)
 gtest_discover_tests(unit_tests)
+
+# C ABI tests: only the public header + libslop_core.so
+add_executable(c_api_tests test_c_api.cpp)
+target_compile_definitions(c_api_tests PRIVATE TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/data")
+target_link_libraries(c_api_tests PRIVATE GTest::gtest GTest::gtest_main slop_core)
+gtest_discover_tests(c_api_tests)

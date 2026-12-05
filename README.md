@@ -42,3 +42,6 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+Збірка за замовчуванням — `Release`; для налагодження: `-DCMAKE_BUILD_TYPE=Debug`.
+Python-середовище для RL (`train/slop_env`, PettingZoo) — див. `train/README.md`.
+

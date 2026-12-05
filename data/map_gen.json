@@ -8,6 +8,10 @@
     "ticks_per_second": 30,
     "max_match_ticks": 18000
   },
+  "agent": {
+    "action_interval_ticks": 15,
+    "max_actions_per_step": 4
+  },
   "terrain_noise": {
     "algorithm": "simplex2d",
     "octaves": 2,
@@ -51,4 +55,3 @@
     "default_seed": 1337
   }
 }
-

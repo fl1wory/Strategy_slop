@@ -70,6 +70,7 @@ private:
     BuildingSystem& buildings_;
     const GameConfig& config_;
     uint32_t ticks_per_tile_{15};
+    uint32_t next_conveyor_id_{1};
 
     std::vector<ConveyorTile> conveyors_;
     std::vector<int32_t> grid_; // Flat 128x128 map index into conveyors_ (-1 if none)

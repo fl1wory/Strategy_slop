@@ -22,15 +22,25 @@ void FlowField::clear() {
     std::fill(is_goal_.begin(), is_goal_.end(), 0);
 }
 
-void FlowField::compute(const std::vector<uint8_t>& passable, const std::vector<Vec2i>& goals) {
+void FlowField::compute(const std::vector<uint8_t>& world_passable, const std::vector<Vec2i>& goals, bool rotated) {
     clear();
     heap_.clear();
+    rotated_ = rotated;
+
+    // Everything below works in the field's own frame.
+    const std::vector<uint8_t>* passable_ptr = &world_passable;
+    if (rotated_) {
+        frame_passable_.assign(world_passable.rbegin(), world_passable.rend()); // 180° = reversed row-major
+        passable_ptr = &frame_passable_;
+    }
+    const std::vector<uint8_t>& passable = *passable_ptr;
 
     using Entry = std::pair<uint32_t, uint32_t>;
     const auto cmp = std::greater<Entry>{}; // min-heap on (distance, tile index)
 
-    for (Vec2i g : goals) {
-        if (!in_bounds(g)) continue;
+    for (Vec2i world_goal : goals) {
+        if (!in_bounds(world_goal)) continue;
+        const Vec2i g = to_frame(world_goal);
         size_t gi = index(g);
         if (is_goal_[gi]) continue;
         is_goal_[gi] = 1;

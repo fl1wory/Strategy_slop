@@ -181,7 +181,9 @@ BuildResult BuildingSystem::build(uint8_t player_id, BuildingTypeId building_typ
         }
     }
 
-    ++topology_version_;
+    if (b->kind != BuildingKind::conveyor) {
+        ++topology_version_; // conveyors are walkable: navigation is unaffected
+    }
 
     if (out_handle != nullptr) {
         *out_handle = handle;
@@ -250,8 +252,11 @@ bool BuildingSystem::destroy_building(Handle handle) {
     // Empty inventory per rule in docs/04
     b->inventory.clear();
 
+    const bool affects_navigation = (b->kind != BuildingKind::conveyor);
     buildings_.remove(handle);
-    ++topology_version_;
+    if (affects_navigation) {
+        ++topology_version_;
+    }
     return true;
 }
 
@@ -485,14 +490,8 @@ bool BuildingSystem::try_export_item(Building& b, ItemId item_id, ConveyorSystem
         }
     };
 
-    // North edge
-    for (int32_t i = 0; i < w; ++i) check_tile(Vec2i{x + i, y - 1});
-    // East edge
-    for (int32_t j = 0; j < h; ++j) check_tile(Vec2i{x + w, y + j});
-    // South edge
-    for (int32_t i = 0; i < w; ++i) check_tile(Vec2i{x + w - 1 - i, y + h});
-    // West edge
-    for (int32_t j = 0; j < h; ++j) check_tile(Vec2i{x - 1, y + h - 1 - j});
+    // Clockwise from the owner's own north edge
+    for_each_perimeter_tile(b, check_tile);
 
     if (ports.empty()) return false;
 

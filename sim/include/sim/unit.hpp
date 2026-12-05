@@ -89,7 +89,8 @@ public:
     [[nodiscard]] const Unit* get_unit(Handle h) const noexcept { return units_.get(h); }
     [[nodiscard]] Unit* get_unit(Handle h) noexcept { return units_.get(h); }
 
-    /// Navigation field toward the player's current goal (valid after update()).
+    /// Navigation field toward the player's current goal. Kept up to date by update()
+    /// only while the player has units or a unit is about to spawn.
     [[nodiscard]] const FlowField& flow_field(uint8_t player_id) const noexcept { return fields_[player_id]; }
 
     [[nodiscard]] const UnitTypeParams& params(UnitTypeId type) const noexcept { return params_[type.index()]; }
@@ -109,8 +110,14 @@ public:
     /// Pixel centre of a tile.
     [[nodiscard]] FixedVec2 tile_center(Vec2i tile) const noexcept;
 
-    /// Tile containing a pixel position.
+    /// Tile containing a pixel position (world-frame floor).
     [[nodiscard]] Vec2i tile_of(FixedVec2 pos) const noexcept;
+
+    /// Tile containing a pixel position, with boundary rounding done in `frame_player`'s
+    /// egocentric frame. Positions of mirrored units are exact mirrors (p <-> W - p), but
+    /// floor() of a point exactly on a tile edge is not; flooring in each player's own
+    /// frame keeps mirrored situations mirrored. Identical to tile_of(pos) for player 1.
+    [[nodiscard]] Vec2i tile_of(FixedVec2 pos, uint8_t frame_player) const noexcept;
 
     /// Whether units can stand on the tile (in bounds, not rock, no building except conveyors).
     [[nodiscard]] bool tile_passable(Vec2i tile) const noexcept;

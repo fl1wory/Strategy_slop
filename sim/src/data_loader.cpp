@@ -1,4 +1,5 @@
 #include "sim/data_loader.hpp"
+#include "sim/xxhash.hpp"
 #include <nlohmann/json.hpp>
 
 #include <fstream>
@@ -415,6 +416,14 @@ void DataLoader::load_simulation_config_from_json(GameConfig& config, const std:
         config.simulation.max_match_ticks = static_cast<uint32_t>(max_ticks);
     }
 
+    if (root.contains("agent") && root["agent"].is_object()) {
+        const auto& ag = root["agent"];
+        config.simulation.action_interval_ticks =
+            static_cast<uint32_t>(require_int(ag, "action_interval_ticks", "map_gen.json: agent", 1));
+        config.simulation.max_actions_per_step =
+            static_cast<uint32_t>(require_int(ag, "max_actions_per_step", "map_gen.json: agent", 1));
+    }
+
     if (root.contains("map_dimensions") && root["map_dimensions"].is_object()) {
         const auto& dims = root["map_dimensions"];
         int64_t w = dims.value("width_tiles", 0);
@@ -519,6 +528,8 @@ void DataLoader::load_units_from_json(GameConfig& config, const std::string& jso
         cfg.armor_type = node.value("armor_type", "");
         cfg.cost = parse_item_list(node, "cost", ctx);
         cfg.build_time_ticks = static_cast<uint32_t>(require_int(node, "build_time_ticks", ctx, 1));
+        cfg.observation_weight = node.contains("observation_weight")
+            ? require_positive_float(node, "observation_weight", ctx) : 1.0f;
 
         config.unit_index[id] = UnitTypeId::from_index(config.units.size());
         config.units.push_back(std::move(cfg));
@@ -687,29 +698,29 @@ GameConfig DataLoader::load_from_directory(const std::string& data_dir) {
 
     GameConfig config;
 
-    fs::path items_path = dir / "items.json";
-    load_items_from_json(config, read_file_to_string(items_path.string()));
+    // Rules fingerprint: every file that was read, in load order, with its name.
+    std::string fingerprint;
+    auto read = [&](const char* name) {
+        std::string text = read_file_to_string((dir / name).string());
+        fingerprint.append(name).push_back('\0');
+        fingerprint.append(text).push_back('\0');
+        return text;
+    };
+    auto exists = [&](const char* name) { return fs::exists(dir / name); };
 
-    fs::path buildings_path = dir / "buildings.json";
-    load_buildings_from_json(config, read_file_to_string(buildings_path.string()));
-
-    fs::path recipes_path = dir / "recipes.json";
-    load_recipes_from_json(config, read_file_to_string(recipes_path.string()));
-
-    fs::path map_gen_path = dir / "map_gen.json";
-    if (fs::exists(map_gen_path)) {
-        load_simulation_config_from_json(config, read_file_to_string(map_gen_path.string()));
+    load_items_from_json(config, read("items.json"));
+    load_buildings_from_json(config, read("buildings.json"));
+    load_recipes_from_json(config, read("recipes.json"));
+    if (exists("map_gen.json")) {
+        load_simulation_config_from_json(config, read("map_gen.json"));
     }
-
-    fs::path damage_path = dir / "damage_matrix.json";
-    if (fs::exists(damage_path)) {
-        load_damage_matrix_from_json(config, read_file_to_string(damage_path.string()));
+    if (exists("damage_matrix.json")) {
+        load_damage_matrix_from_json(config, read("damage_matrix.json"));
     }
-
-    fs::path units_path = dir / "units.json";
-    if (fs::exists(units_path)) {
-        load_units_from_json(config, read_file_to_string(units_path.string()));
+    if (exists("units.json")) {
+        load_units_from_json(config, read("units.json"));
     }
+    config.rules_hash = XXH64::hash(fingerprint);
 
     resolve_references(config);
 

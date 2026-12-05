@@ -1,6 +1,8 @@
 #include "sim/unit.hpp"
 
 #include <algorithm>
+#include <array>
+#include <tuple>
 
 namespace slop {
 
@@ -132,6 +134,18 @@ Vec2i UnitSystem::tile_of(FixedVec2 pos) const noexcept {
     };
 }
 
+Vec2i UnitSystem::tile_of(FixedVec2 pos, uint8_t frame_player) const noexcept {
+    if (frame_player != 2) return tile_of(pos);
+    const int64_t t = tile_size_.raw;
+    const int64_t w_raw = static_cast<int64_t>(map_.width()) * t;
+    const int64_t h_raw = static_cast<int64_t>(map_.height()) * t;
+    // floor in the rotated frame, then rotate the tile back
+    const int64_t ex = floor_div(w_raw - pos.x.raw, t);
+    const int64_t ey = floor_div(h_raw - pos.y.raw, t);
+    return Vec2i{static_cast<int32_t>(map_.width()) - 1 - static_cast<int32_t>(ex),
+                 static_cast<int32_t>(map_.height()) - 1 - static_cast<int32_t>(ey)};
+}
+
 bool UnitSystem::tile_passable(Vec2i tile) const noexcept {
     if (!map_.in_bounds(tile)) return false;
     const Tile& t = map_.at(tile);
@@ -171,7 +185,8 @@ void UnitSystem::compute_field(uint8_t player_id) {
             }
         }
     }
-    fields_[player_id].compute(passable_, goals_scratch_);
+    // Each player's field is searched in its own egocentric frame (fair tie-breaks).
+    fields_[player_id].compute(passable_, goals_scratch_, /*rotated=*/player_id == 2);
     field_dirty_[player_id] = false;
 }
 
@@ -191,6 +206,17 @@ void UnitSystem::refresh_navigation() {
 }
 
 void UnitSystem::update() {
+    // Navigation is only needed by existing units and by factories about to spawn one;
+    // skipping it otherwise keeps the economy-only phase of a match cheap.
+    bool need_navigation = !units_.empty();
+    if (!need_navigation) {
+        buildings_.pool().for_each([&](Handle, const Building& b) {
+            need_navigation = need_navigation ||
+                (b.kind == BuildingKind::unit_factory && b.state == BuildingState::active && buildings_.unit_ready(b));
+        });
+    }
+    if (!need_navigation) return;
+
     refresh_navigation();
     spawn_from_factories();
     move_units();
@@ -275,10 +301,6 @@ bool UnitSystem::any_unit_overlaps(Vec2i top_left, uint32_t width, uint32_t heig
 }
 
 bool UnitSystem::find_spawn_tile(const Building& f, Fixed new_radius, Vec2i& out) const {
-    const int32_t x = f.top_left.x;
-    const int32_t y = f.top_left.y;
-    const int32_t w = static_cast<int32_t>(f.width);
-    const int32_t h = static_cast<int32_t>(f.height);
     const FlowField& field = fields_[f.owner_player_id];
 
     bool found = false;
@@ -306,11 +328,8 @@ bool UnitSystem::find_spawn_tile(const Building& f, Fixed new_radius, Vec2i& out
         }
     };
 
-    // Clockwise perimeter walk, same order as building export ports.
-    for (int32_t i = 0; i < w; ++i) consider(Vec2i{x + i, y - 1});
-    for (int32_t j = 0; j < h; ++j) consider(Vec2i{x + w, y + j});
-    for (int32_t i = 0; i < w; ++i) consider(Vec2i{x + w - 1 - i, y + h});
-    for (int32_t j = 0; j < h; ++j) consider(Vec2i{x - 1, y + h - 1 - j});
+    // Clockwise perimeter walk from the owner's north edge, same order as export ports.
+    for_each_perimeter_tile(f, consider);
     return found;
 }
 
@@ -354,7 +373,7 @@ void UnitSystem::move_units() {
         }
 
         const FlowField& field = fields_[u.owner_player_id];
-        const Vec2i tile = tile_of(u.pos);
+        const Vec2i tile = tile_of(u.pos, u.owner_player_id);
         const uint32_t dist = field.distance(tile);
         const uint8_t dir = field.direction(tile);
 
@@ -378,13 +397,22 @@ void UnitSystem::resolve_obstacles(Unit& u) const {
 
     // Two passes settle corner cases where pushing out of one tile touches another.
     for (int pass = 0; pass < 2; ++pass) {
-        const int32_t tx0 = static_cast<int32_t>(floor_div(u.pos.x.raw - r, t));
-        const int32_t tx1 = static_cast<int32_t>(floor_div(u.pos.x.raw + r, t));
-        const int32_t ty0 = static_cast<int32_t>(floor_div(u.pos.y.raw - r, t));
-        const int32_t ty1 = static_cast<int32_t>(floor_div(u.pos.y.raw + r, t));
+        // One extra tile on every side: pushes inside the pass move the unit by < 1 tile
+        // (radius < 1 tile), and the margin makes the scanned set independent of how a
+        // position exactly on a tile edge rounds, keeping mirrored units mirrored.
+        const int32_t tx0 = static_cast<int32_t>(floor_div(u.pos.x.raw - r, t)) - 1;
+        const int32_t tx1 = static_cast<int32_t>(floor_div(u.pos.x.raw + r, t)) + 1;
+        const int32_t ty0 = static_cast<int32_t>(floor_div(u.pos.y.raw - r, t)) - 1;
+        const int32_t ty1 = static_cast<int32_t>(floor_div(u.pos.y.raw + r, t)) + 1;
 
-        for (int32_t ty = ty0; ty <= ty1; ++ty) {
-            for (int32_t tx = tx0; tx <= tx1; ++tx) {
+        // Successive pushes do not commute, so visit tiles in the owner's own frame order
+        // (row-major from the owner's top-left): mirrored units resolve identically.
+        const bool rot = (u.owner_player_id == 2);
+        const int32_t ny = ty1 - ty0 + 1, nx = tx1 - tx0 + 1;
+        for (int32_t iy = 0; iy < ny; ++iy) {
+            const int32_t ty = rot ? ty1 - iy : ty0 + iy;
+            for (int32_t ix = 0; ix < nx; ++ix) {
+                const int32_t tx = rot ? tx1 - ix : tx0 + ix;
                 if (!blocked_for_collision(tx, ty)) continue;
 
                 const int64_t min_x = tx * t;
@@ -410,17 +438,26 @@ void UnitSystem::resolve_obstacles(Unit& u) const {
                         u.pos.y.raw += static_cast<int32_t>(dy * pen / d);
                     }
                 } else {
-                    // Centre inside the tile: leave through the nearest edge
-                    // (fixed tie order: left, right, top, bottom).
+                    // Centre inside the tile: leave through the nearest edge. Ties are broken
+                    // in the owner's frame (left, right, top, bottom as the owner sees them).
                     const int64_t to_left = px - min_x + r;
                     const int64_t to_right = max_x - px + r;
                     const int64_t to_top = py - min_y + r;
                     const int64_t to_bottom = max_y - py + r;
-                    const int64_t best = std::min({to_left, to_right, to_top, to_bottom});
-                    if (best == to_left)        u.pos.x.raw -= static_cast<int32_t>(to_left);
-                    else if (best == to_right)  u.pos.x.raw += static_cast<int32_t>(to_right);
-                    else if (best == to_top)    u.pos.y.raw -= static_cast<int32_t>(to_top);
-                    else                        u.pos.y.raw += static_cast<int32_t>(to_bottom);
+                    const bool rot = (u.owner_player_id == 2);
+                    // Candidates in the owner's priority order: (distance, dx sign, dy sign)
+                    const std::array<std::tuple<int64_t, int32_t, int32_t>, 4> order = rot
+                        ? std::array<std::tuple<int64_t, int32_t, int32_t>, 4>{{
+                              {to_right, +1, 0}, {to_left, -1, 0}, {to_bottom, 0, +1}, {to_top, 0, -1}}}
+                        : std::array<std::tuple<int64_t, int32_t, int32_t>, 4>{{
+                              {to_left, -1, 0}, {to_right, +1, 0}, {to_top, 0, -1}, {to_bottom, 0, +1}}};
+                    size_t best = 0;
+                    for (size_t c = 1; c < order.size(); ++c) {
+                        if (std::get<0>(order[c]) < std::get<0>(order[best])) best = c;
+                    }
+                    const auto [dist, sx, sy] = order[best];
+                    u.pos.x.raw += static_cast<int32_t>(sx * dist);
+                    u.pos.y.raw += static_cast<int32_t>(sy * dist);
                 }
             }
         }
@@ -453,9 +490,11 @@ void UnitSystem::separate_units() {
                 b.pos.x.raw -= sx;
                 b.pos.y.raw -= sy;
             } else {
-                // Exactly coincident: split along X, lower id goes left.
-                a.pos.x.raw -= static_cast<int32_t>(half_overlap);
-                b.pos.x.raw += static_cast<int32_t>(half_overlap);
+                // Exactly coincident: split along X, lower id goes to the owner's left
+                // (world right for two player-2 units, so mirrored pairs split mirrored).
+                const int32_t s = (a.owner_player_id == 2 && b.owner_player_id == 2) ? -1 : 1;
+                a.pos.x.raw -= s * static_cast<int32_t>(half_overlap);
+                b.pos.x.raw += s * static_cast<int32_t>(half_overlap);
             }
         }
     }

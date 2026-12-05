@@ -156,6 +156,7 @@ struct UnitConfig {
     ArmorTypeId armor{}; // resolved
     std::vector<ItemCost> cost;
     uint32_t build_time_ticks{0};
+    float observation_weight{1.0f}; // contribution to the unit-density observation channels
 };
 
 /// Time and world dimension constants loaded from data/map_gen.json.
@@ -165,6 +166,8 @@ struct SimulationConfig {
     uint32_t width_tiles{128};
     uint32_t height_tiles{128};
     float tile_size_pixels{16.0f};
+    uint32_t action_interval_ticks{15}; // agent decision period (docs/06 Q-001)
+    uint32_t max_actions_per_step{4};   // K commands per decision (docs/09 §3.1)
 };
 
 /// Parameters for procedural terrain noise from data/map_gen.json.
@@ -237,6 +240,10 @@ public:
     std::vector<std::string> damage_types;
     std::vector<std::string> armor_types;
     std::vector<uint32_t> damage_multipliers_permille;
+
+    /// xxHash64 of the data files this config was loaded from (0 if built in code).
+    /// Replays store it so that a match recorded under different rules is rejected.
+    uint64_t rules_hash{0};
 
     /// Item produced by a drill standing on the given ore tile (invalid for non-ore tiles).
     ItemId ore_item_iron{};

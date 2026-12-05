@@ -45,7 +45,8 @@
           "count": 4
         }
       ],
-      "build_time_ticks": 90
+      "build_time_ticks": 90,
+      "observation_weight": 0.5
     },
     {
       "id": "tank_unit",
@@ -91,7 +92,8 @@
           "count": 2
         }
       ],
-      "build_time_ticks": 180
+      "build_time_ticks": 180,
+      "observation_weight": 1.0
     }
   ]
 }
