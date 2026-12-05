@@ -1,0 +1,30 @@
+{
+  "damage_types": [
+    "kinetic_damage",
+    "explosive_damage",
+    "energy_damage"
+  ],
+  "armor_types": [
+    "light_armor",
+    "heavy_armor",
+    "structure_armor"
+  ],
+  "multipliers": {
+    "kinetic_damage": {
+      "light_armor": 1.0,
+      "heavy_armor": 0.5,
+      "structure_armor": 0.3
+    },
+    "explosive_damage": {
+      "light_armor": 0.7,
+      "heavy_armor": 1.2,
+      "structure_armor": 2.0
+    },
+    "energy_damage": {
+      "light_armor": 1.2,
+      "heavy_armor": 0.9,
+      "structure_armor": 0.8
+    }
+  }
+}
+

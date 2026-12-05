@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HeuristicAgentConfig",
+  "description": "Конфігурація класичного евристичного/утилітарного агента прийняття рішень",
+  "type": "object",
+  "required": [
+    "agent_name",
+    "version",
+    "economic_thresholds",
+    "utility_weights",
+    "behavior_tree_params"
+  ],
+  "properties": {
+    "agent_name": { "type": "string" },
+    "version": { "type": "string" },
+    "economic_thresholds": {
+      "type": "object",
+      "required": [
+        "min_drills_per_ore_patch",
+        "reserve_iron_plates_for_defense",
+        "reserve_ammo_packs_before_attack",
+        "factory_expansion_trigger_plates"
+      ],
+      "properties": {
+        "min_drills_per_ore_patch": { "type": "integer", "minimum": 1 },
+        "reserve_iron_plates_for_defense": { "type": "integer", "minimum": 0 },
+        "reserve_ammo_packs_before_attack": { "type": "integer", "minimum": 0 },
+        "factory_expansion_trigger_plates": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "utility_weights": {
+      "type": "object",
+      "required": [
+        "weight_economy_expansion",
+        "weight_base_defense",
+        "weight_army_production",
+        "weight_attack_enemy_core"
+      ],
+      "properties": {
+        "weight_economy_expansion": { "type": "number", "minimum": 0.0 },
+        "weight_base_defense": { "type": "number", "minimum": 0.0 },
+        "weight_army_production": { "type": "number", "minimum": 0.0 },
+        "weight_attack_enemy_core": { "type": "number", "minimum": 0.0 }
+      }
+    },
+    "behavior_tree_params": {
+      "type": "object",
+      "required": [
+        "army_attack_threshold_units",
+        "army_retreat_health_ratio",
+        "scout_to_tank_ratio",
+        "turret_density_radius"
+      ],
+      "properties": {
+        "army_attack_threshold_units": { "type": "integer", "minimum": 1 },
+        "army_retreat_health_ratio": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "scout_to_tank_ratio": { "type": "number", "minimum": 0.0 },
+        "turret_density_radius": { "type": "number", "minimum": 1.0 }
+      }
+    }
+  }
+}
+

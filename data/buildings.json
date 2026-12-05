@@ -1,0 +1,241 @@
+{
+  "buildings": [
+    {
+      "id": "core",
+      "name": "Ядро бази",
+      "size_tiles": {
+        "width": 4,
+        "height": 4
+      },
+      "max_health": 10000,
+      "cost": [],
+      "build_time_ticks": 0,
+      "placement_rules": {
+        "pre_placed_only": true,
+        "requires_ore": false
+      },
+      "specific_params": {
+        "is_core": true,
+        "storage_capacity_per_item": 1000,
+        "base_unit_cap": 10
+      }
+    },
+    {
+      "id": "drill",
+      "name": "Шахтний бур",
+      "size_tiles": {
+        "width": 2,
+        "height": 2
+      },
+      "max_health": 400,
+      "cost": [
+        {
+          "item": "iron_plate",
+          "count": 10
+        }
+      ],
+      "build_time_ticks": 60,
+      "placement_rules": {
+        "pre_placed_only": false,
+        "requires_ore": true
+      },
+      "specific_params": {
+        "mine_interval_ticks": 45,
+        "output_buffer_capacity": 10
+      }
+    },
+    {
+      "id": "conveyor",
+      "name": "Конвеєрна стрічка",
+      "size_tiles": {
+        "width": 1,
+        "height": 1
+      },
+      "max_health": 50,
+      "cost": [
+        {
+          "item": "iron_plate",
+          "count": 1
+        }
+      ],
+      "build_time_ticks": 5,
+      "placement_rules": {
+        "pre_placed_only": false,
+        "requires_ore": false
+      },
+      "specific_params": {
+        "speed_tiles_per_sec": 2.0,
+        "ticks_per_tile": 15,
+        "capacity_items": 1
+      }
+    },
+    {
+      "id": "resource_factory",
+      "name": "Завод ресурсів",
+      "size_tiles": {
+        "width": 2,
+        "height": 2
+      },
+      "max_health": 600,
+      "cost": [
+        {
+          "item": "iron_plate",
+          "count": 25
+        },
+        {
+          "item": "copper_wire",
+          "count": 15
+        }
+      ],
+      "build_time_ticks": 90,
+      "placement_rules": {
+        "pre_placed_only": false,
+        "requires_ore": false
+      },
+      "specific_params": {
+        "input_slot_capacity": 20,
+        "output_slot_capacity": 20
+      }
+    },
+    {
+      "id": "unit_factory",
+      "name": "Завод бойових юнітів",
+      "size_tiles": {
+        "width": 3,
+        "height": 3
+      },
+      "max_health": 1000,
+      "cost": [
+        {
+          "item": "iron_plate",
+          "count": 50
+        },
+        {
+          "item": "circuit",
+          "count": 10
+        }
+      ],
+      "build_time_ticks": 150,
+      "placement_rules": {
+        "pre_placed_only": false,
+        "requires_ore": false
+      },
+      "specific_params": {
+        "input_slot_capacity": 30,
+        "spawn_queue_capacity": 1
+      }
+    },
+    {
+      "id": "command_center",
+      "name": "Командний вузол",
+      "size_tiles": {
+        "width": 2,
+        "height": 2
+      },
+      "max_health": 800,
+      "cost": [
+        {
+          "item": "iron_plate",
+          "count": 40
+        },
+        {
+          "item": "circuit",
+          "count": 5
+        }
+      ],
+      "build_time_ticks": 90,
+      "placement_rules": {
+        "pre_placed_only": false,
+        "requires_ore": false
+      },
+      "specific_params": {
+        "unit_cap_bonus": 10
+      }
+    },
+    {
+      "id": "turret",
+      "name": "Захисна турель",
+      "size_tiles": {
+        "width": 2,
+        "height": 2
+      },
+      "max_health": 500,
+      "cost": [
+        {
+          "item": "iron_plate",
+          "count": 20
+        },
+        {
+          "item": "copper_wire",
+          "count": 10
+        }
+      ],
+      "build_time_ticks": 60,
+      "placement_rules": {
+        "pre_placed_only": false,
+        "requires_ore": false
+      },
+      "specific_params": {
+        "attack_range_tiles": 8.0,
+        "reload_ticks": 15,
+        "damage_per_shot": 25,
+        "ammo_item_id": "ammo_pack",
+        "ammo_capacity": 30
+      }
+    },
+    {
+      "id": "wall",
+      "name": "Броньована стіна",
+      "size_tiles": {
+        "width": 1,
+        "height": 1
+      },
+      "max_health": 800,
+      "cost": [
+        {
+          "item": "iron_plate",
+          "count": 4
+        }
+      ],
+      "build_time_ticks": 15,
+      "placement_rules": {
+        "pre_placed_only": false,
+        "requires_ore": false
+      },
+      "specific_params": {
+        "is_obstacle": true
+      }
+    },
+    {
+      "id": "shield",
+      "name": "Генератор щита",
+      "size_tiles": {
+        "width": 2,
+        "height": 2
+      },
+      "max_health": 400,
+      "cost": [
+        {
+          "item": "iron_plate",
+          "count": 30
+        },
+        {
+          "item": "circuit",
+          "count": 8
+        }
+      ],
+      "build_time_ticks": 120,
+      "placement_rules": {
+        "pre_placed_only": false,
+        "requires_ore": false
+      },
+      "specific_params": {
+        "shield_radius_tiles": 6.0,
+        "shield_capacity": 1500,
+        "recharge_rate_per_tick": 0.33,
+        "recharge_delay_ticks": 90
+      }
+    }
+  ]
+}
+

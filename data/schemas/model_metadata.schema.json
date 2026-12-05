@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ModelMetadata",
+  "description": "Супровідні метадані для бінарного файлу ваг нейромережевої моделі",
+  "type": "object",
+  "required": [
+    "model_name",
+    "format_version",
+    "binary_file",
+    "obs_spec_hash",
+    "act_spec_hash",
+    "architecture",
+    "training_stats",
+    "metadata"
+  ],
+  "properties": {
+    "model_name": {
+      "type": "string",
+      "description": "Унікальне ім'я моделі"
+    },
+    "format_version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Версія формату збереження"
+    },
+    "binary_file": {
+      "type": "string",
+      "description": "Шлях або ім'я супровідного бінарного файлу ваг (.bin)"
+    },
+    "obs_spec_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "SHA-256 хеш специфікації простору спостережень"
+    },
+    "act_spec_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "SHA-256 хеш специфікації простору дій"
+    },
+    "architecture": {
+      "type": "object",
+      "required": ["type", "input_size", "output_size", "hidden_layers", "activation"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["mlp", "cnn_mlp", "recurrent_lstm", "transformer"]
+        },
+        "input_size": { "type": "integer", "minimum": 1 },
+        "output_size": { "type": "integer", "minimum": 1 },
+        "hidden_layers": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 }
+        },
+        "activation": {
+          "type": "string",
+          "enum": ["relu", "gelu", "tanh", "silu"]
+        }
+      }
+    },
+    "training_stats": {
+      "type": "object",
+      "required": ["total_steps", "total_episodes", "win_rate", "elo_rating"],
+      "properties": {
+        "total_steps": { "type": "integer", "minimum": 0 },
+        "total_episodes": { "type": "integer", "minimum": 0 },
+        "win_rate": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "elo_rating": { "type": "number" }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "required": ["created_at", "seed", "git_commit"],
+      "properties": {
+        "created_at": { "type": "string", "format": "date-time" },
+        "seed": { "type": "integer" },
+        "git_commit": { "type": "string" },
+        "author_or_run_id": { "type": "string" }
+      }
+    }
+  }
+}
+

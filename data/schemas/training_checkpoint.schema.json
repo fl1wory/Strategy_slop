@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TrainingCheckpoint",
+  "description": "Схема чекпойнта тренувального циклу (RL або генетичний алгоритм)",
+  "type": "object",
+  "required": [
+    "checkpoint_version",
+    "iteration_counters",
+    "prng_state",
+    "optimizer_state",
+    "models_manifest"
+  ],
+  "properties": {
+    "checkpoint_version": { "type": "integer", "minimum": 1 },
+    "created_at": { "type": "string", "format": "date-time" },
+    "iteration_counters": {
+      "type": "object",
+      "required": ["epoch", "generation", "global_step", "total_episodes"],
+      "properties": {
+        "epoch": { "type": "integer", "minimum": 0 },
+        "generation": { "type": "integer", "minimum": 0 },
+        "global_step": { "type": "integer", "minimum": 0 },
+        "total_episodes": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "prng_state": {
+      "type": "object",
+      "required": ["algorithm", "state_hex", "inc_hex"],
+      "properties": {
+        "algorithm": { "type": "string", "enum": ["pcg32"] },
+        "state_hex": { "type": "string" },
+        "inc_hex": { "type": "string" }
+      }
+    },
+    "optimizer_state": {
+      "type": "object",
+      "required": ["type", "learning_rate", "state_binary_file"],
+      "properties": {
+        "type": { "type": "string", "enum": ["adam", "adamw", "sgd", "rmsprop", "es_population"] },
+        "learning_rate": { "type": "number", "minimum": 0.0 },
+        "weight_decay": { "type": "number", "minimum": 0.0 },
+        "state_binary_file": { "type": "string" }
+      }
+    },
+    "models_manifest": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["model_id", "metadata_file", "binary_weights_file", "fitness_score"],
+        "properties": {
+          "model_id": { "type": "string" },
+          "metadata_file": { "type": "string" },
+          "binary_weights_file": { "type": "string" },
+          "fitness_score": { "type": "number" }
+        }
+      }
+    }
+  }
+}
+

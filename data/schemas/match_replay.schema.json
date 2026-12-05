@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MatchReplay",
+  "description": "Схема запису детермінованого матчу (Replay) для валідації та візуалізації",
+  "type": "object",
+  "required": [
+    "replay_version",
+    "match_header",
+    "command_log",
+    "state_checkpoints",
+    "match_outcome"
+  ],
+  "properties": {
+    "replay_version": { "type": "integer", "minimum": 1 },
+    "match_header": {
+      "type": "object",
+      "required": [
+        "seed",
+        "ticks_per_second",
+        "map_gen_hash",
+        "rules_spec_hash",
+        "player_1",
+        "player_2"
+      ],
+      "properties": {
+        "seed": { "type": "integer" },
+        "ticks_per_second": { "type": "integer", "enum": [30] },
+        "map_gen_hash": { "type": "string" },
+        "rules_spec_hash": { "type": "string" },
+        "player_1": {
+          "type": "object",
+          "required": ["id", "name", "agent_type"],
+          "properties": {
+            "id": { "type": "integer", "enum": [1] },
+            "name": { "type": "string" },
+            "agent_type": { "type": "string" }
+          }
+        },
+        "player_2": {
+          "type": "object",
+          "required": ["id", "name", "agent_type"],
+          "properties": {
+            "id": { "type": "integer", "enum": [2] },
+            "name": { "type": "string" },
+            "agent_type": { "type": "string" }
+          }
+        }
+      }
+    },
+    "command_log": {
+      "type": "array",
+      "description": "Журнал команд обох гравців, впорядкований за зростанням tick",
+      "items": {
+        "type": "object",
+        "required": ["tick", "player_id", "commands"],
+        "properties": {
+          "tick": { "type": "integer", "minimum": 0 },
+          "player_id": { "type": "integer", "enum": [1, 2] },
+          "commands": {
+            "type": "array",
+            "items": { "type": "object" }
+          }
+        }
+      }
+    },
+    "state_checkpoints": {
+      "type": "array",
+      "description": "Контрольні хеші стану симуляції кожні N тіків (наприклад, кожні 100 тіків)",
+      "items": {
+        "type": "object",
+        "required": ["tick", "state_hash_xxh64"],
+        "properties": {
+          "tick": { "type": "integer", "minimum": 0 },
+          "state_hash_xxh64": { "type": "string", "pattern": "^[0-9a-fA-F]{16}$" }
+        }
+      }
+    },
+    "match_outcome": {
+      "type": "object",
+      "required": ["winner_player_id", "finish_tick", "reason"],
+      "properties": {
+        "winner_player_id": { "type": "integer", "enum": [0, 1, 2] },
+        "finish_tick": { "type": "integer", "minimum": 0 },
+        "reason": {
+          "type": "string",
+          "enum": ["core_destroyed", "timeout_core_hp", "timeout_score", "draw", "disqualification"]
+        },
+        "final_scores": {
+          "type": "object",
+          "properties": {
+            "player_1_score": { "type": "number" },
+            "player_2_score": { "type": "number" }
+          }
+        }
+      }
+    }
+  }
+}
+

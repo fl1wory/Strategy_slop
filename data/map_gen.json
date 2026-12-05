@@ -1,0 +1,54 @@
+{
+  "map_dimensions": {
+    "width_tiles": 128,
+    "height_tiles": 128,
+    "tile_size_pixels": 16.0
+  },
+  "simulation": {
+    "ticks_per_second": 30,
+    "max_match_ticks": 18000
+  },
+  "terrain_noise": {
+    "algorithm": "simplex2d",
+    "octaves": 2,
+    "frequency": 0.045,
+    "rock_threshold": 0.58
+  },
+  "cores": {
+    "core_size_tiles": 4,
+    "player_1_top_left": {
+      "x": 16,
+      "y": 16
+    },
+    "player_2_top_left": {
+      "x": 108,
+      "y": 108
+    },
+    "safe_zone_radius_tiles": 12
+  },
+  "resources": {
+    "is_infinite": true,
+    "starter_ore": {
+      "distance_from_core_tiles": 8,
+      "cluster_radius_tiles": 3,
+      "iron_amount_per_tile": 10000,
+      "copper_amount_per_tile": 10000
+    },
+    "field_ore": {
+      "clusters_per_half": 4,
+      "cluster_radius_tiles": 4,
+      "iron_amount_per_tile": 25000,
+      "copper_amount_per_tile": 25000
+    }
+  },
+  "connectivity": {
+    "enforce_reachability": true,
+    "min_corridor_width_tiles": 4,
+    "max_retries_on_unreachable": 10
+  },
+  "prng": {
+    "algorithm": "pcg32",
+    "default_seed": 1337
+  }
+}
+

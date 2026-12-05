@@ -1,0 +1,59 @@
+{
+  "units": [
+    {
+      "id": "scout_unit",
+      "name": "Швидкий розвідник-штурмовик",
+      "description": "Високомобільна легка бойова одиниця. Ефективна проти важких танків завдяки маневровості, але вразлива до турелей та стін.",
+      "max_health": 120,
+      "speed_tiles_per_sec": 3.5,
+      "hitbox_radius_tiles": 0.35,
+      "attack_range_tiles": 4.0,
+      "detection_range_tiles": 6.0,
+      "damage_per_shot": 8,
+      "reload_ticks": 10,
+      "damage_type": "kinetic_damage",
+      "armor_type": "light_armor",
+      "cost": [
+        {
+          "item": "iron_plate",
+          "count": 5
+        },
+        {
+          "item": "copper_wire",
+          "count": 4
+        }
+      ],
+      "build_time_ticks": 90
+    },
+    {
+      "id": "tank_unit",
+      "name": "Важкий облоговий танк",
+      "description": "Повільна, важкоброньована бойова машина з потужною облоговою гарматою. Завдає нищівної шкоди ворожим будівлям та стінам, проте вразлива до оточення швидкими юнітами.",
+      "max_health": 450,
+      "speed_tiles_per_sec": 1.5,
+      "hitbox_radius_tiles": 0.6,
+      "attack_range_tiles": 7.0,
+      "detection_range_tiles": 9.0,
+      "damage_per_shot": 60,
+      "reload_ticks": 45,
+      "damage_type": "explosive_damage",
+      "armor_type": "heavy_armor",
+      "cost": [
+        {
+          "item": "iron_plate",
+          "count": 15
+        },
+        {
+          "item": "copper_wire",
+          "count": 5
+        },
+        {
+          "item": "circuit",
+          "count": 2
+        }
+      ],
+      "build_time_ticks": 180
+    }
+  ]
+}
+

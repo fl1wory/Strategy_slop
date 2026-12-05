@@ -1,0 +1,77 @@
+{
+  "recipes": [
+    {
+      "id": "recipe_iron_plate",
+      "name": "Виплавка залізної пластини",
+      "building": "resource_factory",
+      "craft_time_ticks": 30,
+      "inputs": [
+        {
+          "item": "iron_ore",
+          "count": 2
+        }
+      ],
+      "output": {
+        "item": "iron_plate",
+        "count": 1
+      }
+    },
+    {
+      "id": "recipe_copper_wire",
+      "name": "Виготовлення мідного дроту",
+      "building": "resource_factory",
+      "craft_time_ticks": 30,
+      "inputs": [
+        {
+          "item": "copper_ore",
+          "count": 2
+        }
+      ],
+      "output": {
+        "item": "copper_wire",
+        "count": 1
+      }
+    },
+    {
+      "id": "recipe_ammo_pack",
+      "name": "Складання боєприпасів",
+      "building": "resource_factory",
+      "craft_time_ticks": 45,
+      "inputs": [
+        {
+          "item": "iron_plate",
+          "count": 1
+        },
+        {
+          "item": "copper_wire",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "ammo_pack",
+        "count": 1
+      }
+    },
+    {
+      "id": "recipe_circuit",
+      "name": "Виробництво електронної схеми",
+      "building": "resource_factory",
+      "craft_time_ticks": 60,
+      "inputs": [
+        {
+          "item": "iron_plate",
+          "count": 1
+        },
+        {
+          "item": "copper_wire",
+          "count": 2
+        }
+      ],
+      "output": {
+        "item": "circuit",
+        "count": 1
+      }
+    }
+  ]
+}
+
