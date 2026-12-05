@@ -6,6 +6,7 @@
 #include "sim/building.hpp"
 #include "sim/conveyor.hpp"
 #include "sim/unit.hpp"
+#include "sim/combat.hpp"
 
 #include <vector>
 #include <cstdint>
@@ -49,6 +50,7 @@ struct StepStats {
 ///   Phase 3: Production (drills, resource factories, unit assembly)
 ///   Phase 4: Conveyor logistics
 ///   Phase 5: Unit spawn, flow-field navigation, collisions
+///   Phase 6: Combat (shield recharge, turrets, units, projectiles, damage)
 ///   Phase 7: Cleanup (remove dead units and destroyed buildings)
 class Simulation {
 public:
@@ -70,12 +72,14 @@ public:
     [[nodiscard]] const BuildingSystem& buildings() const noexcept { return buildings_; }
     [[nodiscard]] const ConveyorSystem& conveyors() const noexcept { return conveyors_; }
     [[nodiscard]] const UnitSystem& units() const noexcept { return units_; }
+    [[nodiscard]] const CombatSystem& combat() const noexcept { return combat_; }
     [[nodiscard]] const Rng& rng() const noexcept { return rng_; }
 
     /// Mutable access (for internal use only; test helpers).
     [[nodiscard]] BuildingSystem& buildings_mut() noexcept { return buildings_; }
     [[nodiscard]] ConveyorSystem& conveyors_mut() noexcept { return conveyors_; }
     [[nodiscard]] UnitSystem& units_mut() noexcept { return units_; }
+    [[nodiscard]] CombatSystem& combat_mut() noexcept { return combat_; }
 
     /// Computes a deterministic 64-bit hash of the entire simulation state:
     /// map tiles, buildings (including inventories), conveyor items, units, rally points, RNG state.
@@ -95,6 +99,7 @@ private:
     BuildingSystem buildings_;
     ConveyorSystem conveyors_;
     UnitSystem units_;
+    CombatSystem combat_;
 
     std::vector<Handle> scratch_destroyed_;
 };

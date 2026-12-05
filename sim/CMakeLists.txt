@@ -5,6 +5,7 @@ add_library(sim STATIC
     src/conveyor.cpp
     src/flow_field.cpp
     src/unit.cpp
+    src/combat.cpp
     src/simulation.cpp
 )
 

@@ -161,6 +161,16 @@ BuildResult BuildingSystem::build(uint8_t player_id, BuildingTypeId building_typ
         b->inventory.set_stack_limit(config_.ore_item_copper, cap);
     } else if (b->kind == BuildingKind::resource_factory) {
         b->inventory.set_default_stack_limit(0);
+    } else if (b->kind == BuildingKind::turret) {
+        // Magazine: accepts only its ammo item (from conveyors / adjacent exporters)
+        b->inventory.set_default_stack_limit(0);
+        b->inventory.set_stack_limit(b_cfg->specific_params.ammo_item, b_cfg->specific_params.ammo_capacity);
+    } else if (b->kind == BuildingKind::shield) {
+        b->shield_hp_milli = b_cfg->specific_params.shield_capacity * 1000u;
+        b->inventory.set_default_stack_limit(0);
+    } else if (b->kind == BuildingKind::wall || b->kind == BuildingKind::command_center ||
+               b->kind == BuildingKind::unit_factory) {
+        b->inventory.set_default_stack_limit(0); // no item buffers
     }
 
     // Mark map occupancy

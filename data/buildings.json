@@ -19,9 +19,18 @@
         "storage_capacity_per_item": 1000,
         "base_unit_cap": 10,
         "starting_resources": [
-          { "item": "iron_plate", "count": 100 },
-          { "item": "copper_wire", "count": 50 },
-          { "item": "ammo_pack", "count": 20 }
+          {
+            "item": "iron_plate",
+            "count": 100
+          },
+          {
+            "item": "copper_wire",
+            "count": 50
+          },
+          {
+            "item": "ammo_pack",
+            "count": 20
+          }
         ]
       }
     },
@@ -184,6 +193,23 @@
         "attack_range_tiles": 8.0,
         "reload_ticks": 15,
         "damage_per_shot": 25,
+        "damage_type": "energy_damage",
+        "delivery": "projectile",
+        "projectile_speed_tiles_per_sec": 20.0,
+        "target_priorities": [
+          [
+            "tank_unit"
+          ],
+          [
+            "scout_unit"
+          ],
+          [
+            "any_unit"
+          ],
+          [
+            "any_building"
+          ]
+        ],
         "ammo_item_id": "ammo_pack",
         "ammo_capacity": 30
       }
@@ -238,9 +264,9 @@
         "shield_radius_tiles": 6.0,
         "shield_capacity": 1500,
         "recharge_rate_per_tick": 0.33,
-        "recharge_delay_ticks": 90
+        "recharge_delay_ticks": 90,
+        "shield_reactivate_hp": 100
       }
     }
   ]
 }
-

@@ -81,6 +81,14 @@ struct Building {
     // factory (blocked) until UnitSystem spawns it.
     UnitTypeId queued_unit{};
     uint32_t unit_progress_ticks{0};
+
+    // Turret
+    uint32_t reload_cooldown_ticks{0};
+
+    // Shield generator (HP stored in milli-HP so 0.33 HP/tick recharge stays integral)
+    uint32_t shield_hp_milli{0};
+    uint32_t ticks_since_shield_hit{0};
+    bool shield_collapsed{false};
 };
 
 class ConveyorSystem;

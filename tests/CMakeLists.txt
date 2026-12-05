@@ -12,6 +12,7 @@ add_executable(unit_tests
     test_production.cpp
     test_simulation.cpp
     test_units.cpp
+    test_combat.cpp
 )
 
 target_compile_definitions(unit_tests PRIVATE

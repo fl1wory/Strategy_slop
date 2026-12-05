@@ -32,13 +32,14 @@ Simulation::Simulation(const GameConfig& config, uint64_t seed)
     : config_(config),
       conveyor_type_(config.first_building_of_kind(BuildingKind::conveyor)),
       rng_(seed), map_(), buildings_(map_, config), conveyors_(map_, buildings_, config),
-      units_(map_, buildings_, config) {
+      units_(map_, buildings_, config), combat_(map_, buildings_, units_, config) {
     scratch_destroyed_.reserve(64);
     map_.generate(seed, config_.map_gen);
 
     conveyors_.clear();
     buildings_.init_cores();
     units_.reset();
+    combat_.reset();
 }
 
 StepStats Simulation::step(const std::vector<PlayerCommand>& commands_p1,
@@ -63,6 +64,9 @@ StepStats Simulation::step(const std::vector<PlayerCommand>& commands_p1,
 
     // Phase 5: Unit spawn & movement
     units_.update();
+
+    // Phase 6: Combat & damage
+    combat_.update();
 
     // Phase 7: Cleanup dead units and destroyed buildings
     units_.remove_dead();
@@ -234,6 +238,10 @@ uint64_t Simulation::compute_state_hash() const noexcept {
         h = fnv_hash_u32(h, static_cast<uint32_t>(u.vel.y.raw));
         h = fnv_hash_u32(h, u.current_health);
         h = fnv_hash_u32(h, u.reload_cooldown_ticks);
+        h = fnv_hash_u32(h, u.target_unit.index);
+        h = fnv_hash_u32(h, u.target_unit.generation);
+        h = fnv_hash_u32(h, u.target_building.index);
+        h = fnv_hash_u32(h, u.target_building.generation);
         ++unit_count;
     });
     h = fnv_hash_u32(h, unit_count);
@@ -246,13 +254,34 @@ uint64_t Simulation::compute_state_hash() const noexcept {
         }
     }
 
-    // 7. Unit factory queues
+    // 7. Unit factory queues, turret reloads, shields
     buildings_.pool().for_each([&](Handle, const Building& b) {
         if (b.kind == BuildingKind::unit_factory) {
             h = fnv_hash_u32(h, b.queued_unit.value);
             h = fnv_hash_u32(h, b.unit_progress_ticks);
+        } else if (b.kind == BuildingKind::turret) {
+            h = fnv_hash_u32(h, b.reload_cooldown_ticks);
+        } else if (b.kind == BuildingKind::shield) {
+            h = fnv_hash_u32(h, b.shield_hp_milli);
+            h = fnv_hash_u32(h, b.ticks_since_shield_hit);
+            h = fnv_hash_u32(h, b.shield_collapsed ? 1u : 0u);
         }
     });
+
+    // 8. Projectiles in flight (creation order)
+    const auto& projectiles = combat_.projectiles();
+    h = fnv_hash_u32(h, static_cast<uint32_t>(projectiles.size()));
+    for (const Projectile& p : projectiles) {
+        h = fnv_hash_u32(h, p.owner_player_id);
+        h = fnv_hash_u32(h, static_cast<uint32_t>(p.pos.x.raw));
+        h = fnv_hash_u32(h, static_cast<uint32_t>(p.pos.y.raw));
+        h = fnv_hash_u32(h, static_cast<uint32_t>(p.step.x.raw));
+        h = fnv_hash_u32(h, static_cast<uint32_t>(p.step.y.raw));
+        h = fnv_hash_u32(h, static_cast<uint32_t>(p.remaining.raw));
+        h = fnv_hash_u32(h, p.base_damage);
+        h = fnv_hash_u32(h, p.damage_type.value);
+        h = fnv_hash_u32(h, p.target_building.index);
+    }
 
     return h;
 }

@@ -145,7 +145,8 @@ TEST(ConfigTest, CatchCrossReferenceErrors) {
         DataLoader::load_units_from_json(config, R"({"units": [{
             "id": "u", "max_health": 10, "speed_tiles_per_sec": 1.0, "hitbox_radius_tiles": 0.3,
             "attack_range_tiles": 1.0, "detection_range_tiles": 2.0, "damage_per_shot": 1,
-            "reload_ticks": 5, "build_time_ticks": 10, "cost": [{"item": "unobtainium", "count": 1}]
+            "reload_ticks": 5, "delivery": "hitscan", "build_time_ticks": 10,
+            "cost": [{"item": "unobtainium", "count": 1}]
         }]})");
         EXPECT_THROW(DataLoader::resolve_references(config), ConfigValidationError);
     }

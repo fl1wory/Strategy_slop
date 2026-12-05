@@ -12,6 +12,28 @@
       "damage_per_shot": 8,
       "reload_ticks": 10,
       "damage_type": "kinetic_damage",
+      "delivery": "projectile",
+      "projectile_speed_tiles_per_sec": 16.0,
+      "target_priorities": [
+        [
+          "tank_unit"
+        ],
+        [
+          "drill",
+          "resource_factory",
+          "unit_factory",
+          "command_center",
+          "conveyor"
+        ],
+        [
+          "any_unit",
+          "turret",
+          "shield"
+        ],
+        [
+          "core"
+        ]
+      ],
       "armor_type": "light_armor",
       "cost": [
         {
@@ -37,6 +59,23 @@
       "damage_per_shot": 60,
       "reload_ticks": 45,
       "damage_type": "explosive_damage",
+      "delivery": "projectile",
+      "projectile_speed_tiles_per_sec": 8.0,
+      "target_priorities": [
+        [
+          "turret",
+          "shield"
+        ],
+        [
+          "wall"
+        ],
+        [
+          "core"
+        ],
+        [
+          "any_unit"
+        ]
+      ],
       "armor_type": "heavy_armor",
       "cost": [
         {
@@ -56,4 +95,3 @@
     }
   ]
 }
-

@@ -25,6 +25,9 @@ public:
     /// Parses combat units from a raw JSON string into config.
     static void load_units_from_json(GameConfig& config, const std::string& json_str);
 
+    /// Parses damage/armor types and the damage multiplier matrix.
+    static void load_damage_matrix_from_json(GameConfig& config, const std::string& json_str);
+
     /// Parses simulation constants (ticks_per_second, max_ticks, dimensions) from map_gen.json.
     static void load_simulation_config_from_json(GameConfig& config, const std::string& json_str);
 

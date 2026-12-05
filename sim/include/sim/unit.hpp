@@ -26,7 +26,12 @@ struct Unit {
     Fixed radius{};             // hitbox radius, pixels
     uint32_t current_health{0};
     uint32_t max_health{0};
-    uint32_t reload_cooldown_ticks{0}; // reserved for combat (phase 6)
+    uint32_t reload_cooldown_ticks{0};
+
+    // Current target chosen by CombatSystem (phase 6). At most one is valid; movement in
+    // the next tick's phase 5 holds position when it is in attack range, otherwise chases it.
+    Handle target_unit{};
+    Handle target_building{};
 };
 
 /// Per-unit-type parameters converted to fixed point once at construction.
@@ -35,6 +40,7 @@ struct UnitTypeParams {
     Fixed radius{};         // pixels
     Fixed attack_range{};   // pixels
     Fixed detection_range{};// pixels
+    Fixed projectile_speed{};// pixels per tick (0 for hitscan)
 };
 
 /// Phase 5 of the tick (docs/06 §3): unit spawning, flow-field navigation,
@@ -88,6 +94,17 @@ public:
 
     [[nodiscard]] const UnitTypeParams& params(UnitTypeId type) const noexcept { return params_[type.index()]; }
     [[nodiscard]] Fixed tile_size() const noexcept { return tile_size_; }
+
+    /// Pixel centre of a building footprint.
+    [[nodiscard]] FixedVec2 building_center(const Building& b) const noexcept;
+
+    /// Squared distance (raw^2) from a point to the nearest point of a building footprint.
+    [[nodiscard]] int64_t dist_sq_to_building(FixedVec2 p, const Building& b) const noexcept;
+
+    /// Resolves the unit's current target. Returns false if it has none or it is gone.
+    /// `aim` is where to shoot (unit centre / building centre); `range_dist_sq` is what is
+    /// compared against attack range (to unit centre / nearest footprint point).
+    [[nodiscard]] bool target_geometry(const Unit& u, FixedVec2& aim, int64_t& range_dist_sq) const noexcept;
 
     /// Pixel centre of a tile.
     [[nodiscard]] FixedVec2 tile_center(Vec2i tile) const noexcept;

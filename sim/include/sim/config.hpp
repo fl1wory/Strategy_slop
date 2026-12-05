@@ -47,6 +47,45 @@ struct RecipeConfig {
     BuildingTypeId building{}; // resolved
 };
 
+/// How a weapon delivers damage.
+enum class WeaponDelivery : uint8_t {
+    projectile = 0, // straight-flying projectile with travel time; can miss moving targets
+    hitscan = 1     // instant ray (e.g. lasers); same collision rules, resolved within one tick
+};
+
+/// Target selection order (docs/05 §5.2). Each group is a priority level (0 = highest);
+/// tokens are unit ids, building ids, or the wildcards "any_unit" / "any_building".
+/// Enemies not mentioned in any group are still valid targets at the lowest priority.
+struct TargetPriorities {
+    static constexpr uint8_t kUnlisted = 254;
+
+    std::vector<std::vector<std::string>> groups; // as written in JSON
+    std::vector<uint8_t> unit_rank;               // resolved, index = UnitTypeId
+    std::vector<uint8_t> building_rank;           // resolved, index = BuildingTypeId
+
+    [[nodiscard]] uint8_t rank(UnitTypeId t) const noexcept {
+        return t.index() < unit_rank.size() ? unit_rank[t.index()] : kUnlisted;
+    }
+    [[nodiscard]] uint8_t rank(BuildingTypeId t) const noexcept {
+        return t.index() < building_rank.size() ? building_rank[t.index()] : kUnlisted;
+    }
+};
+
+/// Weapon carried by a unit or a turret.
+struct WeaponConfig {
+    uint32_t damage_per_shot{0};
+    uint32_t reload_ticks{0};
+    float attack_range_tiles{0.0f};
+    float detection_range_tiles{0.0f}; // defaults to attack range when not given
+    std::string damage_type;
+    DamageTypeId damage{}; // resolved
+    WeaponDelivery delivery{WeaponDelivery::projectile};
+    float projectile_speed_tiles_per_sec{0.0f};
+    TargetPriorities priorities;
+
+    [[nodiscard]] bool armed() const noexcept { return damage_per_shot > 0 && attack_range_tiles > 0.0f; }
+};
+
 /// Rules for building placement.
 struct PlacementRules {
     bool pre_placed_only{false};
@@ -73,9 +112,6 @@ struct BuildingSpecificParams {
     uint32_t spawn_queue_capacity{0};
     uint32_t unit_cap_bonus{0};
 
-    float attack_range_tiles{0.0f};
-    uint32_t reload_ticks{0};
-    uint32_t damage_per_shot{0};
     std::string ammo_item_id;
     ItemId ammo_item{}; // resolved
     uint32_t ammo_capacity{0};
@@ -85,7 +121,9 @@ struct BuildingSpecificParams {
     float shield_radius_tiles{0.0f};
     uint32_t shield_capacity{0};
     float recharge_rate_per_tick{0.0f};
+    uint32_t recharge_rate_milli_per_tick{0}; // resolved: round(recharge_rate_per_tick * 1000)
     uint32_t recharge_delay_ticks{0};
+    uint32_t shield_reactivate_hp{100};
 };
 
 /// Building definition loaded from data/buildings.json.
@@ -99,6 +137,9 @@ struct BuildingConfig {
     uint32_t build_time_ticks{0};
     PlacementRules placement_rules;
     BuildingSpecificParams specific_params;
+    WeaponConfig weapon;                      // turrets; unarmed otherwise
+    std::string armor_type{"structure_armor"};
+    ArmorTypeId armor{};                      // resolved
     BuildingKind kind{BuildingKind::generic}; // derived from id at load time
 };
 
@@ -109,12 +150,9 @@ struct UnitConfig {
     uint32_t max_health{100};
     float speed_tiles_per_sec{1.0f};
     float hitbox_radius_tiles{0.5f};
-    float attack_range_tiles{0.0f};
-    float detection_range_tiles{0.0f};
-    uint32_t damage_per_shot{0};
-    uint32_t reload_ticks{0};
-    std::string damage_type;
+    WeaponConfig weapon;
     std::string armor_type;
+    ArmorTypeId armor{}; // resolved
     std::vector<ItemCost> cost;
     uint32_t build_time_ticks{0};
 };
@@ -193,6 +231,12 @@ public:
     std::vector<UnitConfig> units;
     std::map<std::string, UnitTypeId, std::less<>> unit_index;
 
+    /// Damage matrix (data/damage_matrix.json), multipliers in permille:
+    /// damage_multipliers_permille[damage * armor_types.size() + armor].
+    std::vector<std::string> damage_types;
+    std::vector<std::string> armor_types;
+    std::vector<uint32_t> damage_multipliers_permille;
+
     /// Item produced by a drill standing on the given ore tile (invalid for non-ore tiles).
     ItemId ore_item_iron{};
     ItemId ore_item_copper{};
@@ -202,6 +246,23 @@ public:
     [[nodiscard]] RecipeId recipe_id(std::string_view s) const noexcept { return lookup(recipe_index, s); }
     [[nodiscard]] BuildingTypeId building_type_id(std::string_view s) const noexcept { return lookup(building_index, s); }
     [[nodiscard]] UnitTypeId unit_type_id(std::string_view s) const noexcept { return lookup(unit_index, s); }
+    [[nodiscard]] DamageTypeId damage_type_id(std::string_view s) const noexcept { return index_of<DamageTypeId>(damage_types, s); }
+    [[nodiscard]] ArmorTypeId armor_type_id(std::string_view s) const noexcept { return index_of<ArmorTypeId>(armor_types, s); }
+
+    /// Multiplier in permille for a (damage, armor) pair; 1000 if either is unknown.
+    [[nodiscard]] uint32_t damage_multiplier_permille(DamageTypeId d, ArmorTypeId a) const noexcept {
+        if (!d.is_valid() || !a.is_valid() || d.index() >= damage_types.size() || a.index() >= armor_types.size()) {
+            return 1000u;
+        }
+        return damage_multipliers_permille[d.index() * armor_types.size() + a.index()];
+    }
+
+    /// Final damage per docs/05 §3: floor(base * M + 0.5), at least 1 for a non-zero hit.
+    [[nodiscard]] uint32_t compute_damage(uint32_t base, DamageTypeId d, ArmorTypeId a) const noexcept {
+        if (base == 0) return 0;
+        const uint64_t scaled = (static_cast<uint64_t>(base) * damage_multiplier_permille(d, a) + 500u) / 1000u;
+        return scaled == 0 ? 1u : static_cast<uint32_t>(scaled);
+    }
 
     // ---- id -> definition (O(1), safe for the tick) ----
     [[nodiscard]] const ItemConfig* item(ItemId id) const noexcept { return at(items, id); }
@@ -237,6 +298,14 @@ private:
     [[nodiscard]] static Id lookup(const std::map<std::string, Id, std::less<>>& m, std::string_view s) noexcept {
         auto it = m.find(s);
         return (it != m.end()) ? it->second : Id::invalid();
+    }
+
+    template <typename Id>
+    [[nodiscard]] static Id index_of(const std::vector<std::string>& v, std::string_view s) noexcept {
+        for (size_t i = 0; i < v.size(); ++i) {
+            if (v[i] == s) return Id::from_index(i);
+        }
+        return Id::invalid();
     }
 
     template <typename T, typename Id>

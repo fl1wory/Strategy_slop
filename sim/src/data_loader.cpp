@@ -4,6 +4,8 @@
 #include <fstream>
 #include <sstream>
 #include <filesystem>
+#include <algorithm>
+#include <cmath>
 
 namespace slop {
 
@@ -86,6 +88,72 @@ int64_t require_int(const json& node, const char* field, const std::string& cont
         throw ConfigValidationError(context + " field '" + field + "' must be >= " + std::to_string(min_value));
     }
     return v;
+}
+
+float optional_nonneg_float(const json& node, const char* field, const std::string& context) {
+    if (!node.contains(field)) return 0.0f;
+    if (!node[field].is_number()) {
+        throw ConfigValidationError(context + " field '" + field + "' must be a number");
+    }
+    double v = node[field].get<double>();
+    if (v < 0.0) {
+        throw ConfigValidationError(context + " field '" + field + "' must be >= 0");
+    }
+    return static_cast<float>(v);
+}
+
+/// Parses the flat weapon fields shared by units.json entries and turret specific_params.
+/// A node without damage_per_shot is unarmed.
+WeaponConfig parse_weapon(const json& node, const std::string& context) {
+    WeaponConfig w{};
+    if (!node.contains("damage_per_shot")) {
+        return w;
+    }
+    w.damage_per_shot = static_cast<uint32_t>(require_int(node, "damage_per_shot", context, 0));
+    w.reload_ticks = static_cast<uint32_t>(require_int(node, "reload_ticks", context, 1));
+    w.attack_range_tiles = require_positive_float(node, "attack_range_tiles", context);
+    w.detection_range_tiles = optional_nonneg_float(node, "detection_range_tiles", context);
+    if (w.detection_range_tiles == 0.0f) {
+        w.detection_range_tiles = w.attack_range_tiles;
+    }
+    if (w.detection_range_tiles < w.attack_range_tiles) {
+        throw ConfigValidationError(context + " detection_range_tiles must be >= attack_range_tiles");
+    }
+    w.damage_type = node.value("damage_type", "");
+
+    const std::string delivery = node.value("delivery", "projectile");
+    if (delivery == "projectile") {
+        w.delivery = WeaponDelivery::projectile;
+        w.projectile_speed_tiles_per_sec = require_positive_float(node, "projectile_speed_tiles_per_sec", context);
+    } else if (delivery == "hitscan") {
+        w.delivery = WeaponDelivery::hitscan;
+    } else {
+        throw ConfigValidationError(context + " has unknown delivery '" + delivery + "' (projectile|hitscan)");
+    }
+
+    if (node.contains("target_priorities")) {
+        const auto& tp = node["target_priorities"];
+        if (!tp.is_array()) {
+            throw ConfigValidationError(context + " target_priorities must be an array of arrays");
+        }
+        for (const auto& group : tp) {
+            if (!group.is_array()) {
+                throw ConfigValidationError(context + " target_priorities must be an array of arrays");
+            }
+            std::vector<std::string> tokens;
+            for (const auto& t : group) {
+                if (!t.is_string()) {
+                    throw ConfigValidationError(context + " target_priorities entries must be strings");
+                }
+                tokens.push_back(t.get<std::string>());
+            }
+            w.priorities.groups.push_back(std::move(tokens));
+        }
+        if (w.priorities.groups.size() >= TargetPriorities::kUnlisted) {
+            throw ConfigValidationError(context + " has too many target priority groups");
+        }
+    }
+    return w;
 }
 
 } // namespace
@@ -291,9 +359,6 @@ void DataLoader::load_buildings_from_json(GameConfig& config, const std::string&
             spec.output_slot_capacity = sp.value("output_slot_capacity", 0u);
             spec.spawn_queue_capacity = sp.value("spawn_queue_capacity", 0u);
             spec.unit_cap_bonus = sp.value("unit_cap_bonus", 0u);
-            spec.attack_range_tiles = sp.value("attack_range_tiles", 0.0f);
-            spec.reload_ticks = sp.value("reload_ticks", 0u);
-            spec.damage_per_shot = sp.value("damage_per_shot", 0u);
             spec.ammo_item_id = sp.value("ammo_item_id", "");
             spec.ammo_capacity = sp.value("ammo_capacity", 0u);
             spec.is_obstacle = sp.value("is_obstacle", false);
@@ -301,6 +366,14 @@ void DataLoader::load_buildings_from_json(GameConfig& config, const std::string&
             spec.shield_capacity = sp.value("shield_capacity", 0u);
             spec.recharge_rate_per_tick = sp.value("recharge_rate_per_tick", 0.0f);
             spec.recharge_delay_ticks = sp.value("recharge_delay_ticks", 0u);
+            spec.shield_reactivate_hp = sp.value("shield_reactivate_hp", 100u);
+            spec.recharge_rate_milli_per_tick =
+                static_cast<uint32_t>(std::llround(static_cast<double>(spec.recharge_rate_per_tick) * 1000.0));
+        }
+
+        WeaponConfig weapon{};
+        if (bld_node.contains("specific_params") && bld_node["specific_params"].is_object()) {
+            weapon = parse_weapon(bld_node["specific_params"], "buildings.json: building '" + id + "'");
         }
 
         BuildingConfig cfg{
@@ -313,6 +386,9 @@ void DataLoader::load_buildings_from_json(GameConfig& config, const std::string&
             .build_time_ticks = static_cast<uint32_t>(build_time),
             .placement_rules = rules,
             .specific_params = std::move(spec),
+            .weapon = std::move(weapon),
+            .armor_type = bld_node.value("armor_type", "structure_armor"),
+            .armor = {},
             .kind = kind_from_id(id)
         };
         config.building_index[id] = BuildingTypeId::from_index(config.buildings.size());
@@ -434,11 +510,10 @@ void DataLoader::load_units_from_json(GameConfig& config, const std::string& jso
         if (cfg.hitbox_radius_tiles >= 1.0f) {
             throw ConfigValidationError(ctx + " hitbox_radius_tiles must be < 1.0");
         }
-        cfg.attack_range_tiles = require_positive_float(node, "attack_range_tiles", ctx);
-        cfg.detection_range_tiles = require_positive_float(node, "detection_range_tiles", ctx);
-        cfg.damage_per_shot = static_cast<uint32_t>(require_int(node, "damage_per_shot", ctx, 0));
-        cfg.reload_ticks = static_cast<uint32_t>(require_int(node, "reload_ticks", ctx, 1));
-        cfg.damage_type = node.value("damage_type", "");
+        cfg.weapon = parse_weapon(node, ctx);
+        if (!cfg.weapon.armed()) {
+            throw ConfigValidationError(ctx + " must define a weapon (damage_per_shot, reload_ticks, attack_range_tiles)");
+        }
         cfg.armor_type = node.value("armor_type", "");
         cfg.cost = parse_item_list(node, "cost", ctx);
         cfg.build_time_ticks = static_cast<uint32_t>(require_int(node, "build_time_ticks", ctx, 1));
@@ -447,6 +522,95 @@ void DataLoader::load_units_from_json(GameConfig& config, const std::string& jso
         config.units.push_back(std::move(cfg));
     }
 }
+
+void DataLoader::load_damage_matrix_from_json(GameConfig& config, const std::string& json_str) {
+    json root = parse_json_safely(json_str, "damage_matrix.json");
+    auto read_names = [&](const char* field) {
+        if (!root.contains(field) || !root[field].is_array() || root[field].empty()) {
+            throw ConfigValidationError(std::string("damage_matrix.json: missing non-empty array '") + field + "'");
+        }
+        std::vector<std::string> names;
+        for (const auto& n : root[field]) {
+            if (!n.is_string()) {
+                throw ConfigValidationError(std::string("damage_matrix.json: '") + field + "' entries must be strings");
+            }
+            names.push_back(n.get<std::string>());
+        }
+        return names;
+    };
+    config.damage_types = read_names("damage_types");
+    config.armor_types = read_names("armor_types");
+
+    if (!root.contains("multipliers") || !root["multipliers"].is_object()) {
+        throw ConfigValidationError("damage_matrix.json: missing object 'multipliers'");
+    }
+    const auto& m = root["multipliers"];
+    config.damage_multipliers_permille.assign(config.damage_types.size() * config.armor_types.size(), 1000u);
+    for (size_t d = 0; d < config.damage_types.size(); ++d) {
+        const std::string& dn = config.damage_types[d];
+        if (!m.contains(dn) || !m[dn].is_object()) {
+            throw ConfigValidationError("damage_matrix.json: missing multipliers for '" + dn + "'");
+        }
+        for (size_t a = 0; a < config.armor_types.size(); ++a) {
+            const std::string& an = config.armor_types[a];
+            if (!m[dn].contains(an) || !m[dn][an].is_number()) {
+                throw ConfigValidationError("damage_matrix.json: missing multiplier " + dn + " x " + an);
+            }
+            double v = m[dn][an].get<double>();
+            if (v < 0.0) {
+                throw ConfigValidationError("damage_matrix.json: negative multiplier " + dn + " x " + an);
+            }
+            config.damage_multipliers_permille[d * config.armor_types.size() + a] =
+                static_cast<uint32_t>(std::llround(v * 1000.0));
+        }
+    }
+}
+
+namespace {
+
+void resolve_weapon(GameConfig& config, WeaponConfig& w, const std::string& owner) {
+    if (!w.armed()) return;
+    if (!w.damage_type.empty()) {
+        w.damage = config.damage_type_id(w.damage_type);
+        if (!w.damage.is_valid() && !config.damage_types.empty()) {
+            throw ConfigValidationError("Cross-reference error: " + owner +
+                                        " references unknown damage type '" + w.damage_type + "'");
+        }
+    }
+
+    auto& tp = w.priorities;
+    tp.unit_rank.assign(config.units.size(), TargetPriorities::kUnlisted);
+    tp.building_rank.assign(config.buildings.size(), TargetPriorities::kUnlisted);
+    for (size_t g = 0; g < tp.groups.size(); ++g) {
+        const uint8_t rank = static_cast<uint8_t>(g);
+        for (const std::string& token : tp.groups[g]) {
+            auto set_min = [rank](uint8_t& slot) { slot = std::min(slot, rank); };
+            if (token == "any_unit") {
+                for (auto& r : tp.unit_rank) set_min(r);
+            } else if (token == "any_building") {
+                for (auto& r : tp.building_rank) set_min(r);
+            } else if (UnitTypeId u = config.unit_type_id(token); u.is_valid()) {
+                set_min(tp.unit_rank[u.index()]);
+            } else if (BuildingTypeId b = config.building_type_id(token); b.is_valid()) {
+                set_min(tp.building_rank[b.index()]);
+            } else {
+                throw ConfigValidationError("Cross-reference error: " + owner +
+                                            " target_priorities references unknown '" + token + "'");
+            }
+        }
+    }
+}
+
+ArmorTypeId resolve_armor(const GameConfig& config, const std::string& name, const std::string& owner) {
+    if (name.empty() || config.armor_types.empty()) return ArmorTypeId::invalid();
+    ArmorTypeId a = config.armor_type_id(name);
+    if (!a.is_valid()) {
+        throw ConfigValidationError("Cross-reference error: " + owner + " references unknown armor type '" + name + "'");
+    }
+    return a;
+}
+
+} // namespace
 
 void DataLoader::resolve_references(GameConfig& config) {
     auto resolve_item = [&](ItemCost& c, const std::string& owner) {
@@ -492,12 +656,22 @@ void DataLoader::resolve_references(GameConfig& config) {
 
     // 3. Units
     for (auto& unit : config.units) {
+        const std::string owner = "Unit '" + unit.id + "'";
         for (auto& c : unit.cost) {
-            resolve_item(c, "Unit '" + unit.id + "'");
+            resolve_item(c, owner);
         }
+        unit.armor = resolve_armor(config, unit.armor_type, owner);
+        resolve_weapon(config, unit.weapon, owner);
     }
 
-    // 4. Well-known ore items (optional: a config without them just has no mining)
+    // 4. Building weapons and armor (after units, so priorities can name unit types)
+    for (auto& bld : config.buildings) {
+        const std::string owner = "Building '" + bld.id + "'";
+        bld.armor = resolve_armor(config, bld.armor_type, owner);
+        resolve_weapon(config, bld.weapon, owner);
+    }
+
+    // 5. Well-known ore items (optional: a config without them just has no mining)
     config.ore_item_iron = config.item_id("iron_ore");
     config.ore_item_copper = config.item_id("copper_ore");
 }
@@ -523,6 +697,11 @@ GameConfig DataLoader::load_from_directory(const std::string& data_dir) {
     fs::path map_gen_path = dir / "map_gen.json";
     if (fs::exists(map_gen_path)) {
         load_simulation_config_from_json(config, read_file_to_string(map_gen_path.string()));
+    }
+
+    fs::path damage_path = dir / "damage_matrix.json";
+    if (fs::exists(damage_path)) {
+        load_damage_matrix_from_json(config, read_file_to_string(damage_path.string()));
     }
 
     fs::path units_path = dir / "units.json";

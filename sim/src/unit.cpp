@@ -32,8 +32,10 @@ UnitSystem::UnitSystem(const Map& map, BuildingSystem& buildings, const GameConf
         params_.push_back(UnitTypeParams{
             .speed_per_tick = Fixed::from_double(static_cast<double>(u.speed_tiles_per_sec) * tile_px / tps),
             .radius = Fixed::from_double(static_cast<double>(u.hitbox_radius_tiles) * tile_px),
-            .attack_range = Fixed::from_double(static_cast<double>(u.attack_range_tiles) * tile_px),
-            .detection_range = Fixed::from_double(static_cast<double>(u.detection_range_tiles) * tile_px),
+            .attack_range = Fixed::from_double(static_cast<double>(u.weapon.attack_range_tiles) * tile_px),
+            .detection_range = Fixed::from_double(static_cast<double>(u.weapon.detection_range_tiles) * tile_px),
+            .projectile_speed = Fixed::from_double(
+                static_cast<double>(u.weapon.projectile_speed_tiles_per_sec) * tile_px / tps),
         });
     }
 
@@ -88,6 +90,39 @@ FixedVec2 UnitSystem::tile_center(Vec2i tile) const noexcept {
         Fixed::from_raw(tile.x * t + t / 2),
         Fixed::from_raw(tile.y * t + t / 2)
     };
+}
+
+FixedVec2 UnitSystem::building_center(const Building& b) const noexcept {
+    const int32_t t = tile_size_.raw;
+    return FixedVec2{
+        Fixed::from_raw(b.top_left.x * t + static_cast<int32_t>(b.width) * t / 2),
+        Fixed::from_raw(b.top_left.y * t + static_cast<int32_t>(b.height) * t / 2)
+    };
+}
+
+int64_t UnitSystem::dist_sq_to_building(FixedVec2 p, const Building& b) const noexcept {
+    const int32_t t = tile_size_.raw;
+    const int32_t min_x = b.top_left.x * t;
+    const int32_t min_y = b.top_left.y * t;
+    const int32_t max_x = min_x + static_cast<int32_t>(b.width) * t;
+    const int32_t max_y = min_y + static_cast<int32_t>(b.height) * t;
+    const int64_t dx = p.x.raw - clamp_raw(p.x.raw, min_x, max_x);
+    const int64_t dy = p.y.raw - clamp_raw(p.y.raw, min_y, max_y);
+    return dx * dx + dy * dy;
+}
+
+bool UnitSystem::target_geometry(const Unit& u, FixedVec2& aim, int64_t& range_dist_sq) const noexcept {
+    if (const Unit* t = units_.get(u.target_unit); t != nullptr && t->current_health > 0) {
+        aim = t->pos;
+        range_dist_sq = (t->pos - u.pos).length_sq_raw();
+        return true;
+    }
+    if (const Building* b = buildings_.get_building(u.target_building); b != nullptr && b->current_health > 0) {
+        aim = building_center(*b);
+        range_dist_sq = dist_sq_to_building(u.pos, *b);
+        return true;
+    }
+    return false;
 }
 
 Vec2i UnitSystem::tile_of(FixedVec2 pos) const noexcept {
@@ -299,6 +334,25 @@ void UnitSystem::spawn_from_factories() {
 
 void UnitSystem::move_units() {
     units_.for_each([&](Handle, Unit& u) {
+        const UnitTypeParams& prm = params_[u.type.index()];
+
+        // Combat target from the previous tick: hold in range, otherwise close in directly
+        // (targets are only chosen with a clear line of fire, so the straight path is open).
+        FixedVec2 aim{};
+        int64_t range_d2 = 0;
+        if (target_geometry(u, aim, range_d2)) {
+            const int64_t ar = prm.attack_range.raw;
+            if (range_d2 <= ar * ar) {
+                u.vel = FixedVec2{};
+                return;
+            }
+            const FixedVec2 delta = aim - u.pos;
+            u.vel = (delta.length() <= prm.speed_per_tick) ? delta : delta.with_length(prm.speed_per_tick);
+            u.pos += u.vel;
+            resolve_obstacles(u);
+            return;
+        }
+
         const FlowField& field = fields_[u.owner_player_id];
         const Vec2i tile = tile_of(u.pos);
         const uint32_t dist = field.distance(tile);
@@ -310,7 +364,7 @@ void UnitSystem::move_units() {
         }
 
         // Steer toward the centre of the next tile on the flow field.
-        const Fixed speed = params_[u.type.index()].speed_per_tick;
+        const Fixed speed = prm.speed_per_tick;
         const FixedVec2 delta = tile_center(tile + FlowField::kOffsets[dir]) - u.pos;
         u.vel = (delta.length() <= speed) ? delta : delta.with_length(speed);
         u.pos += u.vel;

@@ -30,6 +30,8 @@ using ItemId         = TypedId<struct ItemIdTag>;
 using BuildingTypeId = TypedId<struct BuildingTypeIdTag>;
 using RecipeId       = TypedId<struct RecipeIdTag>;
 using UnitTypeId     = TypedId<struct UnitTypeIdTag>;
+using DamageTypeId   = TypedId<struct DamageTypeIdTag>;
+using ArmorTypeId    = TypedId<struct ArmorTypeIdTag>;
 
 /// Upper bound on distinct item types. Inventories are fixed-size arrays of this length.
 inline constexpr size_t kMaxItemTypes = 16;
