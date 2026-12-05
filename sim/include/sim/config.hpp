@@ -26,6 +26,7 @@ struct ItemConfig {
     std::string name;
     std::string description;
     uint32_t stack_limit{100};
+    uint32_t score_value{0}; // ItemValue for the timeout net-worth score (docs/06 §2.3)
 };
 
 /// Resource ingredient for recipes or building/unit costs.

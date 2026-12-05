@@ -7,6 +7,7 @@
 #include "sim/conveyor.hpp"
 #include "sim/unit.hpp"
 #include "sim/combat.hpp"
+#include "sim/match.hpp"
 
 #include <vector>
 #include <cstdint>
@@ -38,6 +39,7 @@ struct PlayerCommand {
 struct StepStats {
     uint32_t rejected_commands_p1{0};
     uint32_t rejected_commands_p2{0};
+    bool match_finished{false}; // true once the match has ended (this tick or earlier)
 };
 
 /// Top-level simulation container. Owns ALL mutable game state.
@@ -51,7 +53,7 @@ struct StepStats {
 ///   Phase 4: Conveyor logistics
 ///   Phase 5: Unit spawn, flow-field navigation, collisions
 ///   Phase 6: Combat (shield recharge, turrets, units, projectiles, damage)
-///   Phase 7: Cleanup (remove dead units and destroyed buildings)
+///   Phase 7: Cleanup (remove dead units and destroyed buildings), victory / timeout check
 class Simulation {
 public:
     /// Constructs a fully initialized simulation world.
@@ -60,11 +62,19 @@ public:
 
     /// Advances the simulation by exactly 1 tick.
     /// commands_p1 and commands_p2 are the action bundles for each player.
+    /// Once the match is finished this is a no-op (the tick counter stops).
     StepStats step(const std::vector<PlayerCommand>& commands_p1,
                    const std::vector<PlayerCommand>& commands_p2 = {});
 
     /// Current simulation tick (starts at 0, incremented at the beginning of each step).
     [[nodiscard]] uint32_t current_tick() const noexcept { return current_tick_; }
+
+    /// Match outcome (docs/06 §2). `finished` is false while the match is running.
+    [[nodiscard]] const MatchResult& result() const noexcept { return result_; }
+    [[nodiscard]] bool is_finished() const noexcept { return result_.finished; }
+
+    /// Current net-worth score of a player in milli-points (docs/06 §2.3).
+    [[nodiscard]] int64_t player_score_milli(uint8_t player_id) const noexcept;
 
     /// Read-only access to subsystems (for observation layers and C-API).
     [[nodiscard]] const GameConfig& config() const noexcept { return config_; }
@@ -89,6 +99,7 @@ private:
     void execute_commands(uint8_t player_id, const std::vector<PlayerCommand>& commands,
                           uint32_t& rejected_count);
     void cleanup_destroyed();
+    void check_match_end();
     [[nodiscard]] bool footprint_blocked_by_units(BuildingTypeId type, Vec2i pos) const;
 
     const GameConfig& config_;
@@ -100,6 +111,7 @@ private:
     ConveyorSystem conveyors_;
     UnitSystem units_;
     CombatSystem combat_;
+    MatchResult result_{};
 
     std::vector<Handle> scratch_destroyed_;
 };

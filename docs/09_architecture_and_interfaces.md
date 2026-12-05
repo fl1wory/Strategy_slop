@@ -157,7 +157,8 @@ void slop_sim_get_observation(
 
 // Отримання стану завершення матчу
 // out_winner: 0 = нічия/триває, 1 = P1, 2 = P2
-// out_reason: числовий код причини (core_destroyed, timeout_hp, timeout_score)
+// out_reason: числовий код MatchEndReason (sim/match.hpp): 0 none, 1 core_destroyed,
+//             2 mutual_destruction, 3 timeout_core_hp, 4 timeout_score, 5 draw, 6 disqualification
 void slop_sim_get_result(
     const SlopSimulation* sim,
     int32_t* out_winner,

@@ -83,7 +83,7 @@
         "finish_tick": { "type": "integer", "minimum": 0 },
         "reason": {
           "type": "string",
-          "enum": ["core_destroyed", "timeout_core_hp", "timeout_score", "draw", "disqualification"]
+          "enum": ["core_destroyed", "mutual_destruction", "timeout_core_hp", "timeout_score", "draw", "disqualification"]
         },
         "final_scores": {
           "type": "object",

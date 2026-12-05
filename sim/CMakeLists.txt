@@ -6,6 +6,7 @@ add_library(sim STATIC
     src/flow_field.cpp
     src/unit.cpp
     src/combat.cpp
+    src/match.cpp
     src/simulation.cpp
 )
 

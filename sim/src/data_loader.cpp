@@ -194,7 +194,9 @@ void DataLoader::load_items_from_json(GameConfig& config, const std::string& jso
             .id = id,
             .name = name,
             .description = desc,
-            .stack_limit = static_cast<uint32_t>(stack_limit)
+            .stack_limit = static_cast<uint32_t>(stack_limit),
+            .score_value = static_cast<uint32_t>(
+                item_node.contains("score_value") ? require_int(item_node, "score_value", "items.json: item '" + id + "'", 0) : 0)
         };
         if (config.items.size() >= kMaxItemTypes) {
             throw ConfigValidationError("items.json: too many item types (max " + std::to_string(kMaxItemTypes) + ")");

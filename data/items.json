@@ -4,38 +4,43 @@
       "id": "iron_ore",
       "name": "Залізна руда",
       "description": "Базова сировина, що видобувається бурами з родовищ заліза.",
-      "stack_limit": 100
+      "stack_limit": 100,
+      "score_value": 1
     },
     {
       "id": "copper_ore",
       "name": "Мідна руда",
       "description": "Базова сировина, що видобувається бурами з родовищ міді.",
-      "stack_limit": 100
+      "stack_limit": 100,
+      "score_value": 1
     },
     {
       "id": "iron_plate",
       "name": "Залізна пластина",
       "description": "Переплавлений метал, необхідний для будівництва споруд, стін та виробництва важкої техніки.",
-      "stack_limit": 100
+      "stack_limit": 100,
+      "score_value": 3
     },
     {
       "id": "copper_wire",
       "name": "Мідний дріт",
       "description": "Оброблена мідь, необхідна для виробництва боєприпасів та мікросхем.",
-      "stack_limit": 100
+      "stack_limit": 100,
+      "score_value": 3
     },
     {
       "id": "ammo_pack",
       "name": "Пакет боєприпасів",
       "description": "Стандартизовані снаряди для живлення захисних турелей та озброєння юнітів.",
-      "stack_limit": 100
+      "stack_limit": 100,
+      "score_value": 8
     },
     {
       "id": "circuit",
       "name": "Електронна схема",
       "description": "Компонент керування для виробництва юнітів та просунутих будівель.",
-      "stack_limit": 50
+      "stack_limit": 50,
+      "score_value": 10
     }
   ]
 }
-

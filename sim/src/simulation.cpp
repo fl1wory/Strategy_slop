@@ -45,6 +45,10 @@ Simulation::Simulation(const GameConfig& config, uint64_t seed)
 StepStats Simulation::step(const std::vector<PlayerCommand>& commands_p1,
                            const std::vector<PlayerCommand>& commands_p2) {
     StepStats stats;
+    if (result_.finished) {
+        stats.match_finished = true;
+        return stats;
+    }
 
     // Phase 1: Increment tick
     ++current_tick_;
@@ -71,7 +75,9 @@ StepStats Simulation::step(const std::vector<PlayerCommand>& commands_p1,
     // Phase 7: Cleanup dead units and destroyed buildings
     units_.remove_dead();
     cleanup_destroyed();
+    check_match_end();
 
+    stats.match_finished = result_.finished;
     return stats;
 }
 
@@ -144,6 +150,25 @@ void Simulation::execute_commands(uint8_t player_id,
             break;
         }
     }
+}
+
+int64_t Simulation::player_score_milli(uint8_t player_id) const noexcept {
+    return compute_score_milli(player_id, config_, buildings_, conveyors_, units_);
+}
+
+void Simulation::check_match_end() {
+    const Building* c1 = buildings_.get_core(1);
+    const Building* c2 = buildings_.get_core(2);
+    const std::array<bool, 3> alive{false, c1 != nullptr, c2 != nullptr};
+    const uint32_t max_ticks = config_.simulation.max_match_ticks;
+
+    if (alive[1] && alive[2] && current_tick_ < max_ticks) {
+        return; // fast path: nothing to decide, skip the score computation
+    }
+
+    const std::array<uint32_t, 3> hp{0, c1 ? c1->current_health : 0u, c2 ? c2->current_health : 0u};
+    const std::array<int64_t, 3> score{0, player_score_milli(1), player_score_milli(2)};
+    result_ = evaluate_match(current_tick_, max_ticks, alive, hp, score);
 }
 
 bool Simulation::footprint_blocked_by_units(BuildingTypeId type, Vec2i pos) const {
@@ -268,7 +293,12 @@ uint64_t Simulation::compute_state_hash() const noexcept {
         }
     });
 
-    // 8. Projectiles in flight (creation order)
+    // 8. Match outcome
+    h = fnv_hash_u32(h, result_.finished ? 1u : 0u);
+    h = fnv_hash_u32(h, result_.winner_player_id);
+    h = fnv_hash_u32(h, static_cast<uint32_t>(result_.reason));
+
+    // 9. Projectiles in flight (creation order)
     const auto& projectiles = combat_.projectiles();
     h = fnv_hash_u32(h, static_cast<uint32_t>(projectiles.size()));
     for (const Projectile& p : projectiles) {
