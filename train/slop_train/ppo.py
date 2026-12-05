@@ -1,0 +1,322 @@
+"""PPO with self-play against a weighted opponent pool.
+
+    python -m slop_train.ppo --config train/configs/ppo_default.json --run runs/ppo1 [--init runs/bc/policy.pt]
+    python -m slop_train.ppo --run runs/ppo1 --resume runs/ppo1/checkpoints/latest
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import dataclasses
+import json
+import random
+import time
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from .checkpoint import elo_from_win_rate, save_checkpoint
+from .model import SlopPolicy
+from .pcg32 import PCG32
+from .rollout import VecMatches
+
+
+@dataclass
+class PPOConfig:
+    n_envs: int = 16
+    n_steps: int = 64
+    iterations: int = 1000
+    gamma: float = 0.995
+    gae_lambda: float = 0.95
+    clip: float = 0.2
+    epochs: int = 2
+    minibatch: int = 128
+    lr: float = 2.5e-4
+    ent_coef: float = 0.01
+    vf_coef: float = 0.5
+    max_grad_norm: float = 0.5
+    target_kl: float = 0.03              # stop the update epochs early once the policy moved this far
+    score_shaping: float = 0.25          # reward per 1000 net-worth points gained relative to the enemy
+    opponents: dict = field(default_factory=lambda: {"heuristic": 0.4, "random": 0.2, "idle": 0.1, "policy": 0.3})
+    snapshot_every: int = 20             # iterations between self-play snapshots
+    pool_size: int = 5                   # past snapshots kept for the "policy" opponent
+    checkpoint_every: int = 50
+    width: int = 32
+    hidden: int = 256
+    device: str = "cuda"
+    amp: bool = True                     # bfloat16 autocast on CUDA
+    threads: int = 8
+    seed: int = 1
+
+    @classmethod
+    def from_json(cls, path: str | Path) -> "PPOConfig":
+        data = json.loads(Path(path).read_text())
+        known = {f.name for f in dataclasses.fields(cls)}
+        unknown = set(data) - known
+        if unknown:
+            raise ValueError(f"unknown PPO config keys: {sorted(unknown)}")
+        return cls(**data)
+
+
+class PPOTrainer:
+    def __init__(self, cfg: PPOConfig, run_dir: str | Path, init_weights: str | Path | None = None,
+                 data_dir: str | Path | None = None):
+        self.cfg = cfg
+        self.run_dir = Path(run_dir)
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.device = torch.device(cfg.device if (cfg.device != "cuda" or torch.cuda.is_available()) else "cpu")
+        self.amp = cfg.amp and self.device.type == "cuda"
+        torch.manual_seed(cfg.seed)
+        np.random.seed(cfg.seed % (2**32))
+        random.seed(cfg.seed)
+
+        self.rng = PCG32(cfg.seed)
+        self.env = VecMatches(cfg.n_envs, self.rng, cfg.opponents, cfg.score_shaping, data_dir, cfg.threads)
+        self.layout = self.env.layout
+        self.model = SlopPolicy(self.layout, cfg.width, cfg.hidden).to(self.device)
+        if init_weights is not None:
+            blob = torch.load(init_weights, map_location=self.device, weights_only=False)
+            self.model.load_state_dict(blob["state_dict"])
+        self.opt = torch.optim.AdamW(self.model.parameters(), lr=cfg.lr, eps=1e-5)
+        self.opponent_model = copy.deepcopy(self.model).eval()
+        self.snapshots: deque[tuple[str, dict]] = deque(maxlen=cfg.pool_size)
+
+        self.counters = {"epoch": 0, "generation": 0, "global_step": 0, "total_episodes": 0}
+        self.recent: dict[str, deque] = defaultdict(lambda: deque(maxlen=50))
+        self.metrics_file = self.run_dir / "metrics.jsonl"
+        self._alloc()
+
+    # ---- buffers -------------------------------------------------------------------------------
+
+    def _alloc(self) -> None:
+        T, N, lay, d = self.cfg.n_steps, self.cfg.n_envs, self.layout, self.device
+        self.b_spatial = torch.zeros(T, N, lay.channels, lay.height, lay.width, dtype=torch.float16, device=d)
+        self.b_dense = torch.zeros(T, N, lay.dense, device=d)
+        self.b_tmask = torch.zeros(T, N, 7, dtype=torch.bool, device=d)
+        self.b_pmask = torch.zeros(T, N, lay.param_size, dtype=torch.bool, device=d)
+        self.b_lmask = torch.zeros(T, N, lay.hw, dtype=torch.bool, device=d)
+        self.b_type = torch.zeros(T, N, dtype=torch.long, device=d)
+        self.b_param = torch.zeros(T, N, dtype=torch.long, device=d)
+        self.b_tile = torch.zeros(T, N, dtype=torch.long, device=d)
+        self.b_logp = torch.zeros(T, N, device=d)
+        self.b_value = torch.zeros(T, N, device=d)
+        self.b_reward = torch.zeros(T, N, device=d)
+        self.b_done = torch.zeros(T, N, device=d)
+
+    def _obs(self, opponent: bool = False):
+        e, d = self.env, self.device
+        sp, de, mk = (e.opp_spatial, e.opp_dense, e.opp_mask) if opponent else (e.spatial, e.dense, e.mask)
+        return (torch.from_numpy(sp).to(d, non_blocking=True), torch.from_numpy(de).to(d, non_blocking=True),
+                torch.from_numpy(mk).to(d, non_blocking=True))
+
+    def _autocast(self):
+        return torch.autocast("cuda", dtype=torch.bfloat16) if self.amp else torch.autocast("cpu", enabled=False)
+
+    # ---- collection ----------------------------------------------------------------------------
+
+    def collect(self) -> list:
+        finished_all = []
+        self.model.eval()
+        for t in range(self.cfg.n_steps):
+            self.env.observe()
+            spatial, dense, mask = self._obs()
+            with self._autocast():
+                out = self.model.act(spatial, dense, mask)
+            opp_rows = {}
+            opp_idx = self.env.policy_opponents()
+            if opp_idx:
+                osp, ode, omk = self._obs(opponent=True)
+                sel = torch.tensor(opp_idx, device=self.device)
+                with self._autocast():
+                    o = self.opponent_model.act(osp[sel], ode[sel], omk[sel])
+                rows = self.opponent_model.to_rows(o).cpu().numpy()
+                opp_rows = {i: rows[k:k + 1] for k, i in enumerate(opp_idx)}
+            rows = self.model.to_rows(out).cpu().numpy()
+            rewards, dones, finished = self.env.step(rows, opp_rows)
+
+            self.b_spatial[t] = spatial.half()
+            self.b_dense[t] = dense
+            self.b_tmask[t], self.b_pmask[t], self.b_lmask[t] = out["type_mask"], out["param_mask"], out["tile_mask"]
+            self.b_type[t], self.b_param[t], self.b_tile[t] = out["type"], out["param"], out["tile"]
+            self.b_logp[t], self.b_value[t] = out["logp"], out["value"]
+            self.b_reward[t] = torch.from_numpy(rewards).to(self.device)
+            self.b_done[t] = torch.from_numpy(dones.astype(np.float32)).to(self.device)
+            finished_all.extend(finished)
+        self.counters["global_step"] += self.cfg.n_steps * self.cfg.n_envs
+        self.counters["total_episodes"] += len(finished_all)
+
+        # Bootstrap value of the observation after the last step
+        self.env.observe()
+        spatial, dense, _ = self._obs()
+        with torch.no_grad(), self._autocast():
+            h, _ = self.model.encode(spatial, dense)
+            self.last_value = self.model.value(h)
+        return finished_all
+
+    def advantages(self):
+        T, cfg = self.cfg.n_steps, self.cfg
+        adv = torch.zeros_like(self.b_reward)
+        last = torch.zeros(self.cfg.n_envs, device=self.device)
+        for t in reversed(range(T)):
+            next_value = self.last_value if t == T - 1 else self.b_value[t + 1]
+            nonterminal = 1.0 - self.b_done[t]
+            delta = self.b_reward[t] + cfg.gamma * next_value * nonterminal - self.b_value[t]
+            last = delta + cfg.gamma * cfg.gae_lambda * nonterminal * last
+            adv[t] = last
+        return adv, adv + self.b_value
+
+    # ---- update --------------------------------------------------------------------------------
+
+    def update(self) -> dict:
+        cfg = self.cfg
+        adv, ret = self.advantages()
+        B = cfg.n_steps * cfg.n_envs
+        flat = lambda x: x.reshape(B, *x.shape[2:])  # noqa: E731
+        sp, de = flat(self.b_spatial), flat(self.b_dense)
+        tm, pm, lm = flat(self.b_tmask), flat(self.b_pmask), flat(self.b_lmask)
+        ty, pa, ti = flat(self.b_type), flat(self.b_param), flat(self.b_tile)
+        old_logp, old_v, adv, ret = flat(self.b_logp), flat(self.b_value), flat(adv), flat(ret)
+        adv = (adv - adv.mean()) / (adv.std() + 1e-8)
+
+        self.model.train()
+        stats = defaultdict(list)
+        stopped = False
+        for _ in range(cfg.epochs):
+            if stopped:
+                break
+            perm = torch.randperm(B, device=self.device)
+            for start in range(0, B, cfg.minibatch):
+                idx = perm[start:start + cfg.minibatch]
+                with self._autocast():
+                    logp, ent, v = self.model.evaluate(sp[idx].float(), de[idx], tm[idx], pm[idx], lm[idx],
+                                                       ty[idx], pa[idx], ti[idx])
+                ratio = (logp - old_logp[idx]).exp()
+                pg = -torch.min(ratio * adv[idx], ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * adv[idx]).mean()
+                v_clipped = old_v[idx] + (v - old_v[idx]).clamp(-cfg.clip, cfg.clip)
+                vf = 0.5 * torch.max((v - ret[idx]) ** 2, (v_clipped - ret[idx]) ** 2).mean()
+                loss = pg + cfg.vf_coef * vf - cfg.ent_coef * ent.mean()
+                self.opt.zero_grad(set_to_none=True)
+                loss.backward()
+                gn = torch.nn.utils.clip_grad_norm_(self.model.parameters(), cfg.max_grad_norm)
+                self.opt.step()
+                with torch.no_grad():
+                    stats["policy_loss"].append(pg.item())
+                    stats["value_loss"].append(vf.item())
+                    stats["entropy"].append(ent.mean().item())
+                    stats["approx_kl"].append(((ratio - 1) - (logp - old_logp[idx])).mean().item())
+                    stats["clip_frac"].append(((ratio - 1).abs() > cfg.clip).float().mean().item())
+                    stats["grad_norm"].append(float(gn))
+                if cfg.target_kl and np.mean(stats["approx_kl"][-4:]) > 1.5 * cfg.target_kl:
+                    stopped = True
+                    break
+        stats["early_stop"].append(float(stopped))
+        self.counters["epoch"] += 1
+        return {k: float(np.mean(v)) for k, v in stats.items()}
+
+    # ---- self-play pool ------------------------------------------------------------------------
+
+    def _refresh_opponent(self) -> None:
+        state = {k: v.detach().cpu().clone() for k, v in self.model.state_dict().items()}
+        self.snapshots.append((f"snapshot_step{self.counters['global_step']}", state))
+        self.counters["generation"] += 1
+        _, chosen = self.snapshots[self.rng.randint(len(self.snapshots))]
+        self.opponent_model.load_state_dict(chosen)
+
+    # ---- main loop -----------------------------------------------------------------------------
+
+    def train(self, iterations: int | None = None) -> list[dict]:
+        history = []
+        for it in range(iterations if iterations is not None else self.cfg.iterations):
+            t0 = time.time()
+            finished = self.collect()
+            t1 = time.time()
+            upd = self.update()
+            t2 = time.time()
+            for ep in finished:
+                self.recent[ep.opponent].append(ep.outcome)
+                self.recent["return"].append(ep.ret)
+            row = {
+                "iteration": self.counters["epoch"], "global_step": self.counters["global_step"],
+                "episodes": self.counters["total_episodes"],
+                "steps_per_s": self.cfg.n_steps * self.cfg.n_envs / max(t1 - t0, 1e-9),
+                "collect_s": t1 - t0, "update_s": t2 - t1,
+                "reward_mean": float(self.b_reward.mean()),
+                **{f"win_{k}": float(np.mean(v)) for k, v in self.recent.items() if k != "return" and v},
+                "episode_return": float(np.mean(self.recent["return"])) if self.recent["return"] else None,
+                **upd,
+            }
+            with self.metrics_file.open("a") as f:
+                f.write(json.dumps(row) + "\n")
+            history.append(row)
+            if self.counters["epoch"] % self.cfg.snapshot_every == 0:
+                self._refresh_opponent()
+            if self.counters["epoch"] % self.cfg.checkpoint_every == 0:
+                self.save()
+        return history
+
+    def save(self) -> Path:
+        win = self.recent.get("heuristic")
+        win_rate = float(np.mean(win)) if win else 0.0
+        stats = {**self.counters, "win_rate": win_rate, "elo_rating": elo_from_win_rate(win_rate)}
+        path = self.run_dir / "checkpoints" / f"step_{self.counters['global_step']:010d}"
+        save_checkpoint(path, model=self.model, optimizer=self.opt, rng=self.rng, counters=self.counters,
+                        stats=stats, seed=self.cfg.seed, run_id=self.run_dir.name, lr=self.cfg.lr,
+                        extra={"config": dataclasses.asdict(self.cfg)},
+                        snapshots=[(sid, st, 0.0) for sid, st in self.snapshots])
+        latest = self.run_dir / "checkpoints" / "latest"
+        if latest.is_symlink() or latest.exists():
+            latest.unlink()
+        latest.symlink_to(path.name)
+        return path
+
+    def resume(self, checkpoint_dir: str | Path) -> None:
+        """Restores weights, optimizer, counters, PCG32 state and the snapshot pool."""
+        ckpt = Path(checkpoint_dir).resolve()
+        doc = json.loads((ckpt / "checkpoint.json").read_text())
+        manifest = doc["models_manifest"]
+        blob = torch.load(ckpt / manifest[0]["binary_weights_file"], map_location=self.device, weights_only=False)
+        self.model.load_state_dict(blob["state_dict"])
+        opt = torch.load(ckpt / doc["optimizer_state"]["state_binary_file"], map_location=self.device, weights_only=False)
+        self.opt.load_state_dict(opt["optimizer"])
+        torch.set_rng_state(opt["torch_rng"])
+        if opt.get("cuda_rng") is not None and torch.cuda.is_available():
+            torch.cuda.set_rng_state_all(opt["cuda_rng"])
+        self.counters = dict(doc["iteration_counters"])
+        self.rng.state, self.rng.inc = PCG32.from_state(doc["prng_state"]).state, PCG32.from_state(doc["prng_state"]).inc
+        self.snapshots.clear()
+        for m in manifest[1:]:
+            state = torch.load(ckpt / m["binary_weights_file"], map_location="cpu", weights_only=False)["state_dict"]
+            self.snapshots.append((m["model_id"], state))
+        if self.snapshots:
+            self.opponent_model.load_state_dict(self.snapshots[-1][1])
+
+    def close(self) -> None:
+        self.env.close()
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", type=Path)
+    ap.add_argument("--run", type=Path, required=True)
+    ap.add_argument("--init", type=Path, help="initial policy weights (.pt), e.g. from behaviour cloning")
+    ap.add_argument("--resume", type=Path, help="checkpoint directory to continue from")
+    ap.add_argument("--iterations", type=int)
+    args = ap.parse_args()
+    cfg = PPOConfig.from_json(args.config) if args.config else PPOConfig()
+    trainer = PPOTrainer(cfg, args.run, init_weights=args.init)
+    if args.resume:
+        trainer.resume(args.resume)
+    try:
+        for row in trainer.train(args.iterations):
+            print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in row.items()}), flush=True)
+    finally:
+        trainer.save()
+        trainer.close()
+
+
+if __name__ == "__main__":
+    main()
