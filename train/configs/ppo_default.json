@@ -2,7 +2,7 @@
   "n_envs": 16,
   "n_steps": 64,
   "iterations": 450,
-  "gamma": 0.995,
+  "gamma": 0.999,
   "gae_lambda": 0.95,
   "clip": 0.2,
   "epochs": 2,

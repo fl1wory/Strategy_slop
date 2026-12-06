@@ -34,6 +34,13 @@ def _masked(logits: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     return logits.float().masked_fill(~mask, NEG_INF)
 
 
+def masked_kl(p_logits: torch.Tensor, q_logits: torch.Tensor) -> torch.Tensor:
+    """KL(p || q) per row for logits masked with the same mask (masked entries contribute 0)."""
+    lp, lq = F.log_softmax(p_logits, -1), F.log_softmax(q_logits, -1)
+    pp = lp.exp()
+    return torch.where(pp > 0, pp * (lp - lq), torch.zeros_like(pp)).sum(-1)
+
+
 def _entropy(masked_logits: torch.Tensor) -> torch.Tensor:
     logp = F.log_softmax(masked_logits, dim=-1)
     return -(logp.exp() * logp).sum(-1)
@@ -179,12 +186,17 @@ class SlopPolicy(nn.Module):
         return {"type": types, "param": params, "tile": tiles, "logp": logp, "value": self.value(h),
                 "type_mask": tmask, "param_mask": pmask, "tile_mask": lmask}
 
-    def evaluate(self, spatial, dense, type_mask, param_mask, tile_mask, types, params, tiles):
-        """Log-prob, entropy and value of stored actions under the current parameters."""
+    def branch_logits(self, spatial, dense, type_mask, param_mask, tile_mask, types, params):
+        """Masked logits of the three heads along the stored branch, plus the torso features."""
         h, skips = self.encode(spatial, dense)
         tl = _masked(self.type_head(h), type_mask)
         pl = _masked(self.param_logits(h, types), param_mask)
         ll = _masked(self.tile_logits(h, skips, types, params), tile_mask)
+        return tl, pl, ll, h
+
+    def evaluate(self, spatial, dense, type_mask, param_mask, tile_mask, types, params, tiles):
+        """Log-prob, entropy and value of stored actions under the current parameters."""
+        tl, pl, ll, h = self.branch_logits(spatial, dense, type_mask, param_mask, tile_mask, types, params)
         np_, nt = self.needs_param(types), self.needs_tile(types)
         logp = (F.log_softmax(tl, -1).gather(1, types[:, None]).squeeze(1)
                 + np_ * F.log_softmax(pl, -1).gather(1, params[:, None]).squeeze(1)

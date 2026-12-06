@@ -157,3 +157,26 @@ def test_evaluation_runs_both_sides(layout):
     res = evaluate(model, "idle", games=2, seed=11)
     assert res["games"] == 2 and res["rejected"] == 0
     assert {r["learner"] for r in res["results"]} == {1, 2}
+
+
+def test_value_warmup_freezes_policy_and_teacher_kl_anchors(tmp_path, layout):
+    init = tmp_path / "init.pt"
+    torch.save({"state_dict": small_model(layout, seed=4).state_dict()}, init)
+    cfg = PPOConfig(n_envs=2, n_steps=6, epochs=1, minibatch=6, width=8, hidden=32, device="cpu", amp=False,
+                    threads=2, opponents={"idle": 1.0}, checkpoint_every=1000,
+                    value_warmup=1, teacher_kl=0.5, teacher_kl_decay=4)
+    trainer = PPOTrainer(cfg, tmp_path / "run", init_weights=init)
+    before = {k: v.clone() for k, v in trainer.model.state_dict().items()}
+    row = trainer.train(1)[0]
+    after = trainer.model.state_dict()
+    assert row["value_warmup"] == 1.0 and "teacher_kl" not in row
+    changed = {k for k in before if not torch.equal(before[k], after[k])}
+    assert changed and all(k.startswith("value_head.") for k in changed), changed
+
+    row = trainer.train(1)[0]  # first real update: teacher KL active, policy starts to move
+    assert row["value_warmup"] == 0.0 and row["teacher_kl_weight"] == 0.5
+    assert trainer.teacher_kl_weight() == pytest.approx(0.5 * (1 - 1 / 4))
+    assert math.isfinite(row["teacher_kl"]) and row["teacher_kl"] >= 0
+    assert any(not torch.equal(before[k], trainer.model.state_dict()[k]) for k in before
+               if not k.startswith("value_head."))
+    trainer.close()

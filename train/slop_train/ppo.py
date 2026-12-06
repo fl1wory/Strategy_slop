@@ -18,9 +18,10 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from .checkpoint import elo_from_win_rate, save_checkpoint
-from .model import SlopPolicy
+from .model import SlopPolicy, _entropy, masked_kl
 from .pcg32 import PCG32
 from .rollout import VecMatches
 
@@ -30,16 +31,20 @@ class PPOConfig:
     n_envs: int = 16
     n_steps: int = 64
     iterations: int = 1000
-    gamma: float = 0.995
+    gamma: float = 0.999                 # a match is ~1200 decisions; the horizon has to reach its end
     gae_lambda: float = 0.95
     clip: float = 0.2
     epochs: int = 2
     minibatch: int = 128
+    micro_batch: int = 64                # gradient-accumulation chunk (0 = whole minibatch at once)
     lr: float = 2.5e-4
     ent_coef: float = 0.01
     vf_coef: float = 0.5
     max_grad_norm: float = 0.5
     target_kl: float = 0.03              # stop the update epochs early once the policy moved this far
+    value_warmup: int = 0                # first iterations train only the value head (policy frozen)
+    teacher_kl: float = 0.0              # weight of KL(teacher || policy) towards the --init weights
+    teacher_kl_decay: int = 0            # iterations over which teacher_kl decays linearly to 0 (0 = constant)
     score_shaping: float = 0.25          # reward per 1000 net-worth points gained relative to the enemy
     opponents: dict = field(default_factory=lambda: {"heuristic": 0.4, "random": 0.2, "idle": 0.1, "policy": 0.3})
     snapshot_every: int = 20             # iterations between self-play snapshots
@@ -81,6 +86,10 @@ class PPOTrainer:
         if init_weights is not None:
             blob = torch.load(init_weights, map_location=self.device, weights_only=False)
             self.model.load_state_dict(blob["state_dict"])
+        # Frozen copy of the initial (behaviour-cloned) policy: an anchor that keeps PPO from
+        # discarding what the teacher showed before the value function can guide it.
+        self.teacher = (copy.deepcopy(self.model).eval().requires_grad_(False)
+                        if init_weights is not None and cfg.teacher_kl > 0 else None)
         self.opt = torch.optim.AdamW(self.model.parameters(), lr=cfg.lr, eps=1e-5)
         self.opponent_model = copy.deepcopy(self.model).eval()
         self.snapshots: deque[tuple[str, dict]] = deque(maxlen=cfg.pool_size)
@@ -185,37 +194,91 @@ class PPOTrainer:
         self.model.train()
         stats = defaultdict(list)
         stopped = False
+        warmup = self.counters["epoch"] < cfg.value_warmup
+        kl_w = 0.0 if warmup else self.teacher_kl_weight()
+        if kl_w > 0:
+            # Teacher logits once per iteration, in chunks: a full-batch tile head does not fit next
+            # to the training graph on an 8 GB card.
+            t_tl, t_pl, t_ll = [], [], []
+            with torch.no_grad(), self._autocast():
+                for c in range(0, B, cfg.minibatch // 2 or 1):
+                    j = slice(c, c + (cfg.minibatch // 2 or 1))
+                    a, b_, l_, _ = self.teacher.branch_logits(sp[j].float(), de[j], tm[j], pm[j], lm[j], ty[j], pa[j])
+                    t_tl.append(a)
+                    t_pl.append(b_)
+                    t_ll.append(l_.to(torch.bfloat16) if self.amp else l_)
+            t_tl, t_pl, t_ll = torch.cat(t_tl), torch.cat(t_pl), torch.cat(t_ll)
         for _ in range(cfg.epochs):
             if stopped:
                 break
             perm = torch.randperm(B, device=self.device)
             for start in range(0, B, cfg.minibatch):
-                idx = perm[start:start + cfg.minibatch]
-                with self._autocast():
-                    logp, ent, v = self.model.evaluate(sp[idx].float(), de[idx], tm[idx], pm[idx], lm[idx],
-                                                       ty[idx], pa[idx], ti[idx])
-                ratio = (logp - old_logp[idx]).exp()
-                pg = -torch.min(ratio * adv[idx], ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * adv[idx]).mean()
-                v_clipped = old_v[idx] + (v - old_v[idx]).clamp(-cfg.clip, cfg.clip)
-                vf = 0.5 * torch.max((v - ret[idx]) ** 2, (v_clipped - ret[idx]) ** 2).mean()
-                loss = pg + cfg.vf_coef * vf - cfg.ent_coef * ent.mean()
+                mb = perm[start:start + cfg.minibatch]
                 self.opt.zero_grad(set_to_none=True)
-                loss.backward()
-                gn = torch.nn.utils.clip_grad_norm_(self.model.parameters(), cfg.max_grad_norm)
+                acc = defaultdict(float)
+                micro = max(1, cfg.micro_batch or len(mb))
+                for m0 in range(0, len(mb), micro):
+                    # gradient accumulation: same update as the whole minibatch, a fraction of the memory
+                    idx = mb[m0:m0 + micro]
+                    frac = len(idx) / len(mb)
+                    with self._autocast():
+                        tl, pl, ll, h = self.model.branch_logits(sp[idx].float(), de[idx], tm[idx], pm[idx],
+                                                                 lm[idx], ty[idx], pa[idx])
+                        v = self.model.value(h)
+                    np_, nt = self.model.needs_param(ty[idx]), self.model.needs_tile(ty[idx])
+                    logp = (F.log_softmax(tl, -1).gather(1, ty[idx, None]).squeeze(1)
+                            + np_ * F.log_softmax(pl, -1).gather(1, pa[idx, None]).squeeze(1)
+                            + nt * F.log_softmax(ll, -1).gather(1, ti[idx, None]).squeeze(1))
+                    ent = _entropy(tl) + np_ * _entropy(pl) + nt * _entropy(ll)
+                    ratio = (logp - old_logp[idx]).exp()
+                    pg = -torch.min(ratio * adv[idx], ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * adv[idx]).mean()
+                    v_clipped = old_v[idx] + (v - old_v[idx]).clamp(-cfg.clip, cfg.clip)
+                    vf = 0.5 * torch.max((v - ret[idx]) ** 2, (v_clipped - ret[idx]) ** 2).mean()
+                    if warmup:
+                        # only the value head learns; the shared torso stays as the teacher left it
+                        loss = cfg.vf_coef * vf
+                    else:
+                        loss = pg + cfg.vf_coef * vf - cfg.ent_coef * ent.mean()
+                    if kl_w > 0:
+                        tkl = (masked_kl(t_tl[idx], tl) + np_ * masked_kl(t_pl[idx], pl)
+                               + nt * masked_kl(t_ll[idx].float(), ll)).mean()
+                        loss = loss + kl_w * tkl
+                        acc["teacher_kl"] += frac * tkl.item()
+                    (loss * frac).backward()
+                    with torch.no_grad():
+                        acc["policy_loss"] += frac * pg.item()
+                        acc["value_loss"] += frac * vf.item()
+                        acc["entropy"] += frac * ent.mean().item()
+                        acc["approx_kl"] += frac * ((ratio - 1) - (logp - old_logp[idx])).mean().item()
+                        acc["clip_frac"] += frac * ((ratio - 1).abs() > cfg.clip).float().mean().item()
+                    del tl, pl, ll, h, v, logp, ent, ratio, loss
+                if warmup:
+                    for name, prm in self.model.named_parameters():
+                        if not name.startswith("value_head.") and prm.grad is not None:
+                            prm.grad = None
+                gn = torch.nn.utils.clip_grad_norm_(
+                    [q for q in self.model.parameters() if q.grad is not None], cfg.max_grad_norm)
                 self.opt.step()
-                with torch.no_grad():
-                    stats["policy_loss"].append(pg.item())
-                    stats["value_loss"].append(vf.item())
-                    stats["entropy"].append(ent.mean().item())
-                    stats["approx_kl"].append(((ratio - 1) - (logp - old_logp[idx])).mean().item())
-                    stats["clip_frac"].append(((ratio - 1).abs() > cfg.clip).float().mean().item())
-                    stats["grad_norm"].append(float(gn))
-                if cfg.target_kl and np.mean(stats["approx_kl"][-4:]) > 1.5 * cfg.target_kl:
+                for k, val in acc.items():
+                    stats[k].append(val)
+                stats["grad_norm"].append(float(gn))
+                if cfg.target_kl and not warmup and np.mean(stats["approx_kl"][-4:]) > 1.5 * cfg.target_kl:
                     stopped = True
                     break
         stats["early_stop"].append(float(stopped))
+        stats["value_warmup"].append(float(warmup))
+        stats["teacher_kl_weight"].append(kl_w)
         self.counters["epoch"] += 1
         return {k: float(np.mean(v)) for k, v in stats.items()}
+
+    def teacher_kl_weight(self) -> float:
+        cfg = self.cfg
+        if self.teacher is None or cfg.teacher_kl <= 0:
+            return 0.0
+        if cfg.teacher_kl_decay <= 0:
+            return cfg.teacher_kl
+        done = max(0, self.counters["epoch"] - cfg.value_warmup)
+        return cfg.teacher_kl * max(0.0, 1.0 - done / cfg.teacher_kl_decay)
 
     # ---- self-play pool ------------------------------------------------------------------------
 
