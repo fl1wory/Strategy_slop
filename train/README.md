@@ -62,3 +62,25 @@ cd train
   SHA-256 специфікацій спостережень/дій (`docs/07` §5.1), стан PCG32, оптимізатора та RNG torch;
   `--resume` відновлює навчання точно. Ваги — `state_dict` torch (див. обмеження в `checkpoint.py`).
 - Метрики кожної ітерації — `runs/<run>/metrics.jsonl` (швидкість, частка перемог по суперниках, втрати, KL).
+
+### Стабілізація PPO та тривалі запуски
+
+- `value_warmup` — перші ітерації вчиться лише голова цінності (політика заморожена);
+  `teacher_kl` / `teacher_kl_decay` — KL(вчитель ‖ політика) до `--init`-ваг, що лінійно згасає;
+  `micro_batch` — накопичення градієнта, щоб мінібатч 128 уміщався у 8 ГБ. Конфіг: `configs/ppo_anchor.json`.
+- `tools/train/run_chain.sh <run> <config> <init|-> <iterations> [resume]` — запуск без нагляду:
+  навчання, потім оцінка проти heuristic/random/idle. Етапи — `<run>.status`, лог — `<run>.log`,
+  результати — `<run>/eval_<opp>.txt`.
+
+### Друга машина (Windows + WSL2)
+
+1. PowerShell від адміністратора: `wsl --install -d Ubuntu-24.04`, перезавантаження, створити користувача.
+2. Драйвер NVIDIA ставиться лише у Windows (CUDA у WSL береться з нього); у Ubuntu перевірка — `nvidia-smi`.
+3. У терміналі Ubuntu (репозиторій — у домашній теці Linux, не на `/mnt/c`, інакше збірка й навчання повільні):
+   ```bash
+   git clone -b c-api-observations https://github.com/fl1wory/Strategy_slop.git ~/slop && cd ~/slop
+   bash tools/train/setup_wsl.sh
+   tools/train/exp_b.sh          # експеримент B у фоні; прогрес: tail -f runs/ppo_b.status
+   ```
+4. Експеримент B: сильніший BC-вчитель (48 ігор, 12 епох, ~5 ГБ RAM) + PPO з більшою часткою
+   матчів проти бота (`configs/ppo_heur.json`). Результати — `runs/ppo_b/eval_*.txt`.
