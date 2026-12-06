@@ -14,7 +14,7 @@ fi
 
 echo "== 2/5 system packages (sudo password may be asked)"
 sudo apt-get update -qq
-sudo apt-get install -y -qq build-essential cmake ninja-build git python3 python3-venv python3-dev > /dev/null
+sudo apt-get install -y -qq build-essential cmake ninja-build git python3 python3-venv python3-dev libgtest-dev > /dev/null
 
 echo "== 3/5 C++ build + tests"
 cmake -S . -B build -G Ninja > /dev/null
