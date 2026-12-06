@@ -301,6 +301,7 @@ class PPOTrainer:
             t2 = time.time()
             for ep in finished:
                 self.recent[ep.opponent].append(ep.outcome)
+                self.recent[f"score:{ep.opponent}"].append(ep.score)
                 self.recent["return"].append(ep.ret)
             row = {
                 "iteration": self.counters["epoch"], "global_step": self.counters["global_step"],
@@ -308,7 +309,11 @@ class PPOTrainer:
                 "steps_per_s": self.cfg.n_steps * self.cfg.n_envs / max(t1 - t0, 1e-9),
                 "collect_s": t1 - t0, "update_s": t2 - t1,
                 "reward_mean": float(self.b_reward.mean()),
-                **{f"win_{k}": float(np.mean(v)) for k, v in self.recent.items() if k != "return" and v},
+                **{f"win_{k}": float(np.mean(v)) for k, v in self.recent.items()
+                   if k != "return" and not k.startswith("score:") and v},
+                # mean final net worth of the learner: a policy can keep "winning" against idle on a
+                # tiny score while its economy rots, so the win rate alone hides that
+                **{f"score_{k[6:]}": float(np.mean(v)) for k, v in self.recent.items() if k.startswith("score:") and v},
                 "episode_return": float(np.mean(self.recent["return"])) if self.recent["return"] else None,
                 **upd,
             }

@@ -101,6 +101,7 @@ def test_ppo_iteration_updates_the_policy(tmp_path):
     before = [p.detach().clone() for p in trainer.model.parameters()]
     rows = trainer.train(2)
     assert len(rows) == 2
+    assert any(k.startswith("score_") for k in rows[-1]) or rows[-1]["episodes"] == 0
     for k in ("policy_loss", "value_loss", "entropy", "approx_kl"):
         assert math.isfinite(rows[-1][k]), k
     assert any(not torch.equal(a, b) for a, b in zip(before, trainer.model.parameters()))
