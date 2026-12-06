@@ -84,23 +84,27 @@ def train_bc(model: SlopPolicy, data: dict, epochs: int = 4, lr: float = 3e-4, b
              noop_weight: float = 0.3, device: str = "cpu", amp: bool = False) -> list[float]:
     """Maximises the log-likelihood of the teacher's orders; returns mean loss per epoch."""
     opt = torch.optim.AdamW(model.parameters(), lr=lr)
-    n = len(data["type"])
     d = torch.device(device)
-    tensors = {k: torch.from_numpy(np.ascontiguousarray(v)) for k, v in data.items()}
+    if isinstance(data, dict):  # in-memory arrays
+        n = len(data["type"])
+        get = lambda idx: {k: v[idx] for k, v in data.items()}  # noqa: E731
+    else:  # anything with __len__ and batch(idx), e.g. dagger.ShardSet (memory-mapped)
+        n = len(data)
+        get = data.batch
     losses = []
     model.train()
     for _ in range(epochs):
-        perm = torch.randperm(n)
+        perm = torch.randperm(n).numpy()
         total, count = 0.0, 0
         for s in range(0, n, batch):
             idx = perm[s:s + batch]
-            sp = tensors["spatial"][idx].to(d).float() / SPATIAL_SCALE
-            types = tensors["type"][idx].to(d).long()
+            b = {k: torch.from_numpy(np.ascontiguousarray(v)).to(d) for k, v in get(idx).items()}
+            sp = b["spatial"].float() / SPATIAL_SCALE
+            types = b["type"].long()
             ctx = torch.autocast("cuda", dtype=torch.bfloat16) if amp and d.type == "cuda" else torch.autocast("cpu", enabled=False)
             with ctx:
-                logp, _, _ = model.evaluate(sp, tensors["dense"][idx].to(d), tensors["type_mask"][idx].to(d),
-                                            tensors["param_mask"][idx].to(d), tensors["tile_mask"][idx].to(d),
-                                            types, tensors["param"][idx].to(d).long(), tensors["tile"][idx].to(d).long())
+                logp, _, _ = model.evaluate(sp, b["dense"], b["type_mask"], b["param_mask"], b["tile_mask"],
+                                            types, b["param"].long(), b["tile"].long())
             w = torch.where(types == ActionType.NOOP, noop_weight, 1.0)
             loss = -(w * logp).sum() / w.sum()
             opt.zero_grad(set_to_none=True)

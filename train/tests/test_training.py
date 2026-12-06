@@ -180,3 +180,34 @@ def test_value_warmup_freezes_policy_and_teacher_kl_anchors(tmp_path, layout):
     assert any(not torch.equal(before[k], trainer.model.state_dict()[k]) for k in before
                if not k.startswith("value_head."))
     trainer.close()
+
+
+def test_dagger_round_labels_student_states_and_shards_roundtrip(tmp_path, layout):
+    from slop_train.dagger import ShardSet, betas, collect_round, write_shard
+
+    assert betas(5) == [1.0, 0.5, 0.25, 0.0, 0.0]
+    student = small_model(layout, seed=2)
+    buf, games = collect_round(student, games=2, beta=0.0, rng=PCG32(9), parallel=2, opponents=("idle",),
+                               max_decisions=60)
+    assert len(games) == 2 and all(g["student_share"] == 1.0 for g in games)
+    n0 = write_shard(buf, tmp_path / "round_00")
+    assert n0 > 0
+    # every stored label is legal under the stored masks
+    for t, p, tile, tm, pm, lm in zip(buf["type"], buf["param"], buf["tile"], buf["type_mask"],
+                                      buf["param_mask"], buf["tile_mask"]):
+        assert tm[t] and pm[p] and lm[tile]
+
+    buf2, _ = collect_round(None, games=1, beta=1.0, rng=PCG32(10), parallel=1, opponents=("idle",),
+                            max_decisions=40)
+    n1 = write_shard(buf2, tmp_path / "round_01")
+    data = ShardSet([tmp_path / "round_00", tmp_path / "round_01"])
+    assert len(data) == n0 + n1
+    idx = np.array([n0 + n1 - 1, 0, n0, 1])
+    b = data.batch(idx)
+    assert b["type"][0] == buf2["type"][-1] and b["type"][1] == buf["type"][0]
+    assert np.array_equal(b["spatial"][2], buf2["spatial"][0])
+    assert np.array_equal(b["tile_mask"][3], buf["tile_mask"][1])
+
+    model = small_model(layout, seed=3)
+    losses = train_bc(model, data, epochs=4, lr=2e-3, batch=16)
+    assert all(math.isfinite(x) for x in losses) and losses[-1] < losses[0]
