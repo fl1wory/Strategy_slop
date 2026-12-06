@@ -212,3 +212,17 @@ def test_dagger_round_labels_student_states_and_shards_roundtrip(tmp_path, layou
     model = small_model(layout, seed=3)
     losses = train_bc(model, data, epochs=4, lr=2e-3, batch=16)
     assert all(math.isfinite(x) for x in losses) and losses[-1] < losses[0]
+
+
+def test_detach_value_keeps_value_loss_out_of_the_torso(tmp_path):
+    seen = []
+    for detach in (True, False):
+        cfg = PPOConfig(n_envs=2, n_steps=6, epochs=1, minibatch=6, width=8, hidden=32, device="cpu", amp=False,
+                        threads=2, opponents={"idle": 1.0}, checkpoint_every=1000, detach_value=detach)
+        trainer = PPOTrainer(cfg, tmp_path / f"run{detach}")
+        trainer.collect()
+        value = trainer.model.value
+        trainer.model.value = lambda h, value=value: (seen.append((detach, h.requires_grad)), value(h))[1]
+        trainer.update()
+        trainer.close()
+    assert (True, True) not in seen and (False, True) in seen

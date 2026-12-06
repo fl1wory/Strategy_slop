@@ -40,6 +40,7 @@ class PPOConfig:
     lr: float = 2.5e-4
     ent_coef: float = 0.01
     vf_coef: float = 0.5
+    detach_value: bool = False           # critic reads the shared torso but does not train it
     max_grad_norm: float = 0.5
     target_kl: float = 0.03              # stop the update epochs early once the policy moved this far
     value_warmup: int = 0                # first iterations train only the value head (policy frozen)
@@ -224,7 +225,7 @@ class PPOTrainer:
                     with self._autocast():
                         tl, pl, ll, h = self.model.branch_logits(sp[idx].float(), de[idx], tm[idx], pm[idx],
                                                                  lm[idx], ty[idx], pa[idx])
-                        v = self.model.value(h)
+                        v = self.model.value(h.detach() if cfg.detach_value else h)
                     np_, nt = self.model.needs_param(ty[idx]), self.model.needs_tile(ty[idx])
                     logp = (F.log_softmax(tl, -1).gather(1, ty[idx, None]).squeeze(1)
                             + np_ * F.log_softmax(pl, -1).gather(1, pa[idx, None]).squeeze(1)
